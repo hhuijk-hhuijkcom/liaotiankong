@@ -1,10 +1,10 @@
-import { CONFIG } from './config.js?v=20261205d';
-import { GitHubAPI } from './api.js?v=20261205d';
-import { Session } from './store.js?v=20261205d';
+import { CONFIG } from './config.js?v=20261205e';
+import { GitHubAPI } from './api.js?v=20261205e';
+import { Session } from './store.js?v=20261205e';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205d';
+} from './chat.js?v=20261205e';
 
 const $ = (s) => document.querySelector(s);
 
@@ -13,8 +13,9 @@ let me = null;
 let authMode = 'login';
 let pendingFiles = [];
 let pollTimer = null;
-let sending = false;
 let lastSerialized = null;
+let serverMessages = [];
+let pendingMessages = [];
 const mediaCache = new Map();
 let toastTimer = null;
 
@@ -119,6 +120,9 @@ function logout() {
   api = null;
   me = null;
   lastSerialized = null;
+  serverMessages = [];
+  pendingMessages.forEach(cleanupMsgUrls);
+  pendingMessages = [];
   mediaCache.clear();
   $('#app').classList.add('is-hidden');
   $('#authScreen').classList.remove('is-hidden');
@@ -138,14 +142,34 @@ async function loadMessages(scrollBottom) {
     const msgs = await api.loadRecentMessages(CONFIG.recentDays);
     const merged = mergeMessages(msgs);
     const serialized = JSON.stringify(merged);
-    if (serialized !== lastSerialized) {
-      lastSerialized = serialized;
-      renderMessages(merged, scrollBottom);
-    }
+    const changed = serialized !== lastSerialized;
+    lastSerialized = serialized;
+    serverMessages = merged;
+    const serverIds = new Set(merged.map((m) => m.id));
+    let pruned = false;
+    pendingMessages = pendingMessages.filter((p) => {
+      if (serverIds.has(p.id)) { cleanupMsgUrls(p); pruned = true; return false; }
+      return true;
+    });
+    if (changed || pruned || scrollBottom) renderAll(scrollBottom);
     setConn('online');
   } catch (err) {
     setConn('offline');
     if (scrollBottom) showToast('加载失败：' + err.message, 'error');
+  }
+}
+
+function renderAll(scrollBottom) {
+  const combined = mergeMessages([...serverMessages, ...pendingMessages]);
+  renderMessages(combined, scrollBottom);
+}
+
+function cleanupMsgUrls(m) {
+  for (const a of (m.attachments || [])) {
+    if (a && a._localUrl && String(a._localUrl).startsWith('blob:')) {
+      try { URL.revokeObjectURL(a._localUrl); } catch {}
+    }
+    if (a) a._localUrl = null;
   }
 }
 
@@ -169,25 +193,44 @@ function renderMessage(m) {
     if (mediaAtts.length) {
       let inner = '';
       for (const a of mediaAtts) {
-        inner += `<div class="attach-media" data-media-path="${escapeHtml(a.path)}" data-media-kind="${escapeHtml(a.kind)}"><div class="media-loading"><span class="spinner"></span>加载中</div></div>`;
+        if (a._localUrl) {
+          if (a.kind === 'video') {
+            inner += `<div class="attach-media"><video src="${escapeHtml(a._localUrl)}" controls preload="metadata"></video></div>`;
+          } else {
+            inner += `<div class="attach-media" data-local-src="${escapeHtml(a._localUrl)}" data-media-kind="image"><img src="${escapeHtml(a._localUrl)}" alt="图片" loading="lazy"></div>`;
+          }
+        } else if (a.path) {
+          inner += `<div class="attach-media" data-media-path="${escapeHtml(a.path)}" data-media-kind="${escapeHtml(a.kind)}"><div class="media-loading"><span class="spinner"></span>加载中</div></div>`;
+        }
       }
       attHtml += `<div class="attachments grid">${inner}</div>`;
     }
     if (fileAtts.length) {
       let files = '';
       for (const a of fileAtts) {
-        files += `<button type="button" class="attach-file" data-download-path="${escapeHtml(a.path)}" data-download-name="${escapeHtml(a.name)}"><span class="file-icon">📄</span><span class="file-meta"><span class="file-name">${escapeHtml(a.name)}</span><span class="file-size">${formatBytes(a.size)}</span></span></button>`;
+        if (a.path) {
+          files += `<button type="button" class="attach-file" data-download-path="${escapeHtml(a.path)}" data-download-name="${escapeHtml(a.name)}"><span class="file-icon">📄</span><span class="file-meta"><span class="file-name">${escapeHtml(a.name)}</span><span class="file-size">${formatBytes(a.size)}</span></span></button>`;
+        } else {
+          files += `<div class="attach-file"><span class="file-icon">📄</span><span class="file-meta"><span class="file-name">${escapeHtml(a.name)}</span><span class="file-size">上传中… ${formatBytes(a.size)}</span></span></div>`;
+        }
       }
       attHtml += `<div class="attachments">${files}</div>`;
     }
   }
   const textHtml = m.text ? `<div class="bubble">${escapeHtml(m.text)}</div>` : '';
-  return `<div class="msg ${isMe ? 'me' : ''}">
+  let statusHtml = '';
+  if (m._failed) {
+    statusHtml = `<div class="msg-status failed">发送失败 <button type="button" class="retry-btn" data-retry-id="${escapeHtml(m.id)}">重试</button></div>`;
+  } else if (m._pending) {
+    statusHtml = `<div class="msg-status pending"><span class="spinner tiny"></span>发送中…</div>`;
+  }
+  return `<div class="msg ${isMe ? 'me' : ''}${m._failed ? ' msg-failed' : ''}">
     <div class="avatar" style="background:${colorFor(m.author)}">${escapeHtml(initial(m.author))}</div>
     <div class="msg-body">
       <div class="msg-meta"><span class="msg-author">${isMe ? '我' : escapeHtml(m.author || '未知')}</span><span>${formatTime(m.time)}</span></div>
       ${textHtml}
       ${attHtml}
+      ${statusHtml}
     </div>
   </div>`;
 }
@@ -242,6 +285,11 @@ function hydrateMedia(box) {
     } catch {
       el.innerHTML = '<div class="media-loading">加载失败</div>';
     }
+  });
+  box.querySelectorAll('[data-local-src]:not([data-hydrated])').forEach((el) => {
+    el.setAttribute('data-hydrated', '1');
+    const src = el.getAttribute('data-local-src');
+    el.addEventListener('click', () => openLightbox(src, 'image'));
   });
   box.querySelectorAll('[data-download-path]:not([data-hydrated])').forEach((el) => {
     el.setAttribute('data-hydrated', '1');
@@ -330,42 +378,80 @@ function renderPreviews() {
   });
 }
 
-async function sendMessage() {
-  if (sending || !api || !me) return;
+function sendMessage() {
+  if (!api || !me) return;
   const ta = $('#textInput');
   const text = ta.value.trim();
   if (!text && pendingFiles.length === 0) return;
-  sending = true;
-  $('#sendBtn').disabled = true;
+  const id = makeId();
+  const now = new Date();
+  const atts = pendingFiles.map((pf) => ({
+    name: pf.file.name,
+    path: null,
+    size: pf.file.size,
+    mime: pf.file.type || '',
+    kind: pf.kind,
+    _file: pf.file,
+    _localUrl: pf.url || null
+  }));
+  const localMsg = {
+    id,
+    author: me.username,
+    text,
+    time: now.toISOString(),
+    attachments: atts,
+    _pending: true,
+    _failed: false
+  };
+  pendingFiles = [];
+  renderPreviews();
+  ta.value = '';
+  autoGrow();
+  pendingMessages.push(localMsg);
+  renderAll(true);
+  processMessage(localMsg);
+}
+
+async function processMessage(localMsg) {
   try {
-    const id = makeId();
-    const attachments = [];
-    for (const pf of pendingFiles) {
-      const safe = safeFileName(pf.file.name);
-      await api.uploadMedia(id, pf.file, safe);
-      attachments.push({
-        name: pf.file.name,
-        path: `${CONFIG.mediaDir}/${id}/${safe}`,
-        size: pf.file.size,
-        mime: pf.file.type || '',
-        kind: pf.kind
-      });
+    const serverAtts = [];
+    for (const a of localMsg.attachments) {
+      if (a._file) {
+        const safe = safeFileName(a.name);
+        await api.uploadMedia(localMsg.id, a._file, safe);
+        a.path = `${CONFIG.mediaDir}/${localMsg.id}/${safe}`;
+      }
+      serverAtts.push({ name: a.name, path: a.path, size: a.size, mime: a.mime, kind: a.kind });
     }
-    const msg = { id, author: me.username, text, time: new Date().toISOString(), attachments };
-    await api.appendMessage(dayKey(new Date()), msg);
-    for (const pf of pendingFiles) { if (pf.url) URL.revokeObjectURL(pf.url); }
-    pendingFiles = [];
-    renderPreviews();
-    ta.value = '';
-    autoGrow();
+    const serverMsg = {
+      id: localMsg.id,
+      author: localMsg.author,
+      text: localMsg.text,
+      time: localMsg.time,
+      attachments: serverAtts
+    };
+    await api.appendMessage(dayKey(new Date(localMsg.time)), serverMsg);
+    localMsg._pending = false;
+    localMsg._failed = false;
     lastSerialized = null;
-    await loadMessages(true);
+    await loadMessages(false);
   } catch (err) {
+    localMsg._pending = false;
+    localMsg._failed = true;
+    localMsg._error = err.message;
+    renderAll(false);
     showToast('发送失败：' + err.message, 'error');
-  } finally {
-    sending = false;
-    $('#sendBtn').disabled = false;
   }
+}
+
+function retryMessage(id) {
+  const m = pendingMessages.find((x) => x.id === id);
+  if (!m || m._pending) return;
+  m._failed = false;
+  m._pending = true;
+  m._error = null;
+  renderAll(false);
+  processMessage(m);
 }
 
 function startPolling() {
@@ -415,6 +501,10 @@ function bindComposer() {
 }
 
 function bindApp() {
+  $('#messages').addEventListener('click', (e) => {
+    const rb = e.target.closest && e.target.closest('.retry-btn');
+    if (rb) retryMessage(rb.getAttribute('data-retry-id'));
+  });
   $('#refreshBtn').addEventListener('click', () => loadMessages(true));
   $('#logoutBtn').addEventListener('click', logout);
   $('#themeBtn').addEventListener('click', () => {
