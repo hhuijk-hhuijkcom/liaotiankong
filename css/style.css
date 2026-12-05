@@ -228,7 +228,7 @@ button { font-family: inherit; cursor: pointer; }
 .messages {
   overflow-y: auto; overflow-x: hidden;
   padding: 20px 16px 8px;
-  scroll-behavior: smooth;
+  overflow-anchor: none;
   min-width: 0;
   -webkit-overflow-scrolling: touch;
 }

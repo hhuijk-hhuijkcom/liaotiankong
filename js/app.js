@@ -1,11 +1,11 @@
-import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205n';
-import { GitHubAPI, fileToBase64 } from './api.js?v=20261205n';
-import { Session } from './store.js?v=20261205n';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205n';
+import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205o';
+import { GitHubAPI, fileToBase64 } from './api.js?v=20261205o';
+import { Session } from './store.js?v=20261205o';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205o';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205n';
+} from './chat.js?v=20261205o';
 
 const $ = (s) => document.querySelector(s);
 
@@ -313,7 +313,8 @@ function renderMessage(m) {
 
 function renderMessages(msgs, scrollBottom) {
   const box = $('#messages');
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
+  const prevTop = box.scrollTop;
+  const nearBottom = box.scrollHeight - prevTop - box.clientHeight < 160;
   if (!msgs.length) {
     box.innerHTML = '<div class="messages-inner"><div class="empty-state">还没有消息，发送第一条吧 👋</div></div>';
     return;
@@ -328,8 +329,12 @@ function renderMessages(msgs, scrollBottom) {
   box.innerHTML = html;
   hydrateAvatars(box);
   hydrateMedia(box);
+  // 同步定位，不用平滑滚动：避免“发送中”状态消失后列表被动画推回，产生回弹
   if (scrollBottom || nearBottom) {
+    box.scrollTop = box.scrollHeight;
     requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+  } else {
+    box.scrollTop = prevTop;
   }
 }
 
