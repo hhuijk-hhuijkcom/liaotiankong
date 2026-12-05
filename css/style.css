@@ -604,6 +604,13 @@ button { font-family: inherit; cursor: pointer; }
 .vault-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .vault-title h2 { margin: 0; font-size: 17px; white-space: nowrap; }
 .vault-sub { font-size: 12.5px; color: var(--text-mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-role {
+  font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px;
+  background: var(--bg-sunken); color: var(--text-soft); border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.vault-role.is-admin { background: #e8f7ee; color: #1a7f37; border-color: #b7e3c4; }
+[data-theme="dark"] .vault-role.is-admin { background: rgba(47, 179, 68, .16); color: #6ee08a; border-color: rgba(47, 179, 68, .38); }
 .vault-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .vault-actions .primary-btn { width: auto; margin: 0; padding: 8px 16px; font-size: 13.5px; }
 .vault-view-switch { display: flex; background: var(--bg-sunken); border-radius: 10px; padding: 3px; gap: 2px; }

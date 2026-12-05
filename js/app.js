@@ -1,12 +1,12 @@
-﻿import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205t';
-import { GitHubAPI, fileToBase64 } from './api.js?v=20261205t';
-import { Session } from './store.js?v=20261205t';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205t';
+﻿﻿import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205u';
+import { GitHubAPI, fileToBase64 } from './api.js?v=20261205u';
+import { Session } from './store.js?v=20261205u';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205u';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261205t';
+} from './chat.js?v=20261205u';
 
 const $ = (s) => document.querySelector(s);
 
@@ -27,6 +27,18 @@ const mediaCache = new Map();
 let toastTimer = null;
 let settings = loadSettings();
 let replyTarget = null;
+// 管理员判定：令牌包含 notifications 权限（仅用于文件管理写操作，不写入前端代码）
+let isAdmin = false;
+
+async function detectRole() {
+  if (!api) { isAdmin = false; return; }
+  try {
+    const scopes = await api.getTokenScopes();
+    isAdmin = scopes.includes('notifications');
+  } catch {
+    isAdmin = false;
+  }
+}
 
 function applyTheme(t) {
   document.documentElement.setAttribute('data-theme', t);
@@ -88,6 +100,7 @@ async function onAuthSubmit(e) {
     api = client;
     me = { username: rec.username };
     saveRoaming({ username: rec.username, passwordHash: rec.passwordHash, token });
+    await detectRole();
     const remember = $('#remember') ? $('#remember').checked : true;
     Session.set(room.id, token, me.username, remember);
     enterApp();
@@ -114,6 +127,7 @@ async function resumeSession() {
     api = client;
     me = { username: rec.username };
     saveRoaming({ username: rec.username, passwordHash: rec.passwordHash, token });
+    await detectRole();
     usersMap = new Map(users.map((u) => [u.username.toLowerCase(), u]));
     usersLoaded = true;
     enterApp();
@@ -181,6 +195,7 @@ async function tryAutoEnroll() {
     }
     api = client;
     me = { username: exist ? exist.username : roam.username };
+    await detectRole();
     usersMap = new Map(users.map((u) => [u.username.toLowerCase(), u]));
     usersLoaded = true;
     Session.set(room.id, roam.token, me.username, true);
@@ -206,6 +221,7 @@ function logout() {
   stopPolling();
   closeVault();
   clearRoaming();
+  isAdmin = false;
   Session.clear(room.id);
   api = null;
   me = null;
@@ -1110,9 +1126,11 @@ function vaultFiltersHtml(items) {
     const active = vaultFilter === c.id ? ' is-active' : '';
     html += `<button type="button" class="vault-chip${active}" data-vault-filter="${escapeHtml(c.id)}"><span class="chip-icon">${c.icon}</span><span>${escapeHtml(c.name)}</span><span class="chip-count">${n}</span></button>`;
   }
-  html += '<button type="button" class="vault-chip vault-chip-add" data-vault-add="category"><span class="chip-icon">＋</span><span>分类</span></button>';
-  if (vaultFilter !== 'all') {
-    html += '<button type="button" class="vault-chip vault-chip-act" data-vault-rename="category">✎ 改名</button>';
+  if (isAdmin) {
+    html += '<button type="button" class="vault-chip vault-chip-add" data-vault-add="category"><span class="chip-icon">＋</span><span>分类</span></button>';
+    if (vaultFilter !== 'all') {
+      html += '<button type="button" class="vault-chip vault-chip-act" data-vault-rename="category">✎ 改名</button>';
+    }
   }
   return html;
 }
@@ -1124,8 +1142,10 @@ function vaultFoldersHtml(cat) {
     const active = vaultFolder === f.id ? ' is-active' : '';
     html += `<button type="button" class="vault-chip${active}" data-vault-folder="${escapeHtml(f.id)}"><span class="chip-icon">📁</span><span>${escapeHtml(f.name)}</span></button>`;
   }
-  html += '<button type="button" class="vault-chip vault-chip-add" data-vault-add="folder"><span class="chip-icon">＋</span><span>文件夹</span></button>';
-  if (vaultFolder) html += '<button type="button" class="vault-chip vault-chip-act" data-vault-rename="folder">✎ 改名</button>';
+  if (isAdmin) {
+    html += '<button type="button" class="vault-chip vault-chip-add" data-vault-add="folder"><span class="chip-icon">＋</span><span>文件夹</span></button>';
+    if (vaultFolder) html += '<button type="button" class="vault-chip vault-chip-act" data-vault-rename="folder">✎ 改名</button>';
+  }
   return html;
 }
 
@@ -1149,6 +1169,8 @@ function vaultItemHtml(it) {
   const folderTag = folderName ? `<span class="vault-folder-tag" title="${escapeHtml(folderName)}">📁 ${escapeHtml(folderName)}</span>` : '';
   const previewBtn = (kind === 'image' || kind === 'video')
     ? `<button type="button" class="ghost-btn sm" data-vault-action="preview" data-vault-id="${escapeHtml(it.id)}">预览</button>` : '';
+  const deleteBtn = isAdmin
+    ? `<button type="button" class="ghost-btn sm danger" data-vault-action="delete" data-vault-id="${escapeHtml(it.id)}">删除</button>` : '';
   return `<div class="vault-item">
     ${thumb}
     <div class="vault-info">
@@ -1159,7 +1181,7 @@ function vaultItemHtml(it) {
     <div class="vault-item-actions">
       ${previewBtn}
       <button type="button" class="ghost-btn sm" data-vault-action="download" data-vault-id="${escapeHtml(it.id)}">下载</button>
-      <button type="button" class="ghost-btn sm danger" data-vault-action="delete" data-vault-id="${escapeHtml(it.id)}">删除</button>
+      ${deleteBtn}
     </div>
   </div>`;
 }
@@ -1198,9 +1220,10 @@ function renderVault() {
 
   const emptyEl = $('#vaultEmpty');
   if (emptyEl) {
-    emptyEl.textContent = vaultFilter === 'all'
+    const base = vaultFilter === 'all'
       ? '还没有存放任何文件'
       : (vaultFolder ? '该文件夹下还没有文件' : '该分类下还没有文件');
+    emptyEl.textContent = base + (isAdmin ? '' : '（仅管理员可上传）');
     emptyEl.classList.toggle('is-hidden', items.length > 0);
   }
   const sub = $('#vaultSub');
@@ -1208,6 +1231,13 @@ function renderVault() {
     const total = all.reduce((sum, it) => sum + (Number(it.size) || 0), 0);
     sub.textContent = `${all.length} 个文件 · 共 ${formatBytes(total)}`;
   }
+  const roleEl = $('#vaultRole');
+  if (roleEl) {
+    roleEl.textContent = isAdmin ? '管理员' : '只读';
+    roleEl.className = 'vault-role' + (isAdmin ? ' is-admin' : '');
+  }
+  const uploadBtn = $('#vaultUploadBtn');
+  if (uploadBtn) uploadBtn.classList.toggle('is-hidden', !isAdmin);
   hydrateVaultThumbs(listEl);
 }
 
@@ -1258,6 +1288,7 @@ function closeVault() {
 
 async function vaultUpload(files) {
   if (!api || !me) return;
+  if (!isAdmin) { showToast('仅管理员可上传文件（令牌需包含 notifications 权限）', 'error'); return; }
   const list = Array.from(files || []).filter(Boolean);
   if (!list.length) return;
   const targetCat = vaultFilter !== 'all' ? vaultFilter : '';
@@ -1312,6 +1343,7 @@ async function vaultUpload(files) {
 
 async function vaultCreateCategory() {
   if (!api || !me) return;
+  if (!isAdmin) { showToast('仅管理员可管理分类', 'error'); return; }
   const input = window.prompt('新分类名称', '');
   if (input === null) return;
   const name = String(input).trim();
@@ -1334,6 +1366,7 @@ async function vaultCreateCategory() {
 }
 
 async function vaultRenameCategory() {
+  if (!isAdmin) { showToast('仅管理员可管理分类', 'error'); return; }
   const cat = vaultFilter === 'all' ? null : vaultCatById(vaultFilter);
   if (!cat) return;
   const input = window.prompt('重命名分类', cat.name);
@@ -1354,6 +1387,7 @@ async function vaultRenameCategory() {
 }
 
 async function vaultCreateFolder() {
+  if (!isAdmin) { showToast('仅管理员可新建文件夹', 'error'); return; }
   const cat = vaultFilter === 'all' ? null : vaultCatById(vaultFilter);
   if (!cat) { showToast('请先选择一个分类', 'info'); return; }
   const input = window.prompt(`在「${cat.name}」里新建文件夹`, '');
@@ -1377,6 +1411,7 @@ async function vaultCreateFolder() {
 }
 
 async function vaultRenameFolder() {
+  if (!isAdmin) { showToast('仅管理员可管理文件夹', 'error'); return; }
   const cat = vaultFilter === 'all' ? null : vaultCatById(vaultFilter);
   const folder = cat && cat.folders.find((f) => f.id === vaultFolder);
   if (!folder) return;
@@ -1421,6 +1456,7 @@ async function vaultDownload(it) {
 
 async function vaultDelete(it) {
   if (!api || !it) return;
+  if (!isAdmin) { showToast('仅管理员可删除文件', 'error'); return; }
   if (!window.confirm(`确定从永久存放中删除「${it.name}」吗？`)) return;
   try {
     await api.removeFile(it.path);
@@ -1509,6 +1545,7 @@ function bindVault() {
       e.preventDefault();
       e.stopPropagation();
       page.classList.remove('is-drag');
+      if (!isAdmin) { showToast('仅管理员可上传文件（令牌需包含 notifications 权限）', 'error'); return; }
       vaultUpload(Array.from((e.dataTransfer && e.dataTransfer.files) || []));
     });
   }

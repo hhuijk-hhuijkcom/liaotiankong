@@ -1,5 +1,5 @@
-﻿import { CONFIG, defaultRoom } from './config.js?v=20261205s';
-import { hashPassword, normalizeUser } from './chat.js?v=20261205s';
+﻿﻿import { CONFIG, defaultRoom } from './config.js?v=20261205u';
+import { hashPassword, normalizeUser } from './chat.js?v=20261205u';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -71,6 +71,14 @@ export class GitHubAPI {
   async getUser() {
     const res = await this.request('https://api.github.com/user');
     return res.json();
+  }
+
+  // 读取当前令牌的权限范围（classic token 的 x-oauth-scopes 头，浏览器可读）
+  async getTokenScopes() {
+    const res = await this.request('https://api.github.com/user');
+    const raw = res.headers.get('x-oauth-scopes');
+    if (raw === null) return [];
+    return raw.split(',').map((s) => s.trim()).filter(Boolean);
   }
 
   async getRepo() {
