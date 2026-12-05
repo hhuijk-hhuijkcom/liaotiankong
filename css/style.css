@@ -285,8 +285,39 @@ button { font-family: inherit; cursor: pointer; }
 }
 .retry-btn:hover { border-color: var(--brand); background: var(--brand-soft); }
 
+#emojiBtn { font-size: 17px; }
+.emoji-panel {
+  position: absolute; left: 16px; bottom: 66px;
+  width: min(368px, 92vw); max-height: 240px; overflow-y: auto;
+  background: var(--bg-elev); border: 1px solid var(--border);
+  border-radius: 14px; box-shadow: var(--shadow-md); padding: 8px;
+  display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; z-index: 45;
+}
+.emoji-panel button {
+  border: none; background: transparent; cursor: pointer;
+  font-size: 22px; line-height: 1; padding: 6px; border-radius: 8px;
+}
+.emoji-panel button:hover { background: var(--bg-sunken); }
+
+.drop-overlay {
+  position: fixed; inset: 0; z-index: 75;
+  background: rgba(99, 102, 241, .12);
+  border: 2px dashed var(--brand);
+  display: flex; align-items: center; justify-content: center;
+  backdrop-filter: blur(2px);
+}
+.drop-box {
+  background: var(--bg-elev); color: var(--text);
+  padding: 16px 26px; border-radius: 14px; box-shadow: var(--shadow-md);
+  font-weight: 600; font-size: 15px;
+}
+@media (max-width: 480px) {
+  .emoji-panel { left: 8px; grid-template-columns: repeat(7, 1fr); }
+}
+
 /* 输入区 */
 .composer {
+  position: relative;
   padding: 10px 16px 16px;
   background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
   border-top: 1px solid var(--border);

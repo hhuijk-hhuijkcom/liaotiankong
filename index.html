@@ -6,7 +6,7 @@
   <title>OpenChat · 聊天室</title>
   <meta name="description" content="基于 GitHub 存储的开源聊天室，支持文字、图片、视频与文件，账号体系同样保存在仓库中。">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%236366f1'/%3E%3Cpath d='M8 10h16a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H14l-4 4v-4H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=20261205e">
+  <link rel="stylesheet" href="css/style.css?v=20261205f">
 </head>
 <body>
   <section id="authScreen" class="auth-screen">
@@ -109,11 +109,13 @@
           <svg viewBox="0 0 20 20" width="20" height="20"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         </button>
         <input id="fileInput" type="file" multiple hidden>
+        <button type="button" id="emojiBtn" class="icon-btn" title="表情" aria-label="表情">😀</button>
         <textarea id="textInput" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行…" aria-label="消息输入框"></textarea>
         <button type="submit" id="sendBtn" class="send-btn" aria-label="发送">
           <svg viewBox="0 0 20 20" width="18" height="18"><path d="M3 10l14-6-6 14-2-6-6-2z" fill="currentColor"/></svg>
         </button>
       </div>
+      <div id="emojiPanel" class="emoji-panel is-hidden" role="dialog" aria-label="表情"></div>
     </form>
   </div>
 
@@ -122,8 +124,10 @@
     <div class="lightbox-content"></div>
   </div>
 
+  <div id="dropOverlay" class="drop-overlay is-hidden" aria-hidden="true"><div class="drop-box">松开即可上传文件 📎</div></div>
+
   <div id="toast" class="toast is-hidden" role="status"></div>
 
-  <script type="module" src="js/app.js?v=20261205e"></script>
+  <script type="module" src="js/app.js?v=20261205f"></script>
 </body>
 </html>

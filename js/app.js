@@ -1,10 +1,10 @@
-import { CONFIG } from './config.js?v=20261205e';
-import { GitHubAPI } from './api.js?v=20261205e';
-import { Session } from './store.js?v=20261205e';
+import { CONFIG } from './config.js?v=20261205f';
+import { GitHubAPI } from './api.js?v=20261205f';
+import { Session } from './store.js?v=20261205f';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205e';
+} from './chat.js?v=20261205f';
 
 const $ = (s) => document.querySelector(s);
 
@@ -383,6 +383,7 @@ function sendMessage() {
   const ta = $('#textInput');
   const text = ta.value.trim();
   if (!text && pendingFiles.length === 0) return;
+  toggleEmojiPanel(false);
   const id = makeId();
   const now = new Date();
   const atts = pendingFiles.map((pf) => ({
@@ -480,6 +481,85 @@ function bindAuth() {
   $('#authForm').addEventListener('submit', onAuthSubmit);
 }
 
+const EMOJIS = ['😀','😁','😂','🤣','😊','😍','😘','😎','🤔','😅','😭','😡','👍','👎','👏','🙏','💪','🙌','👌','✌️','🎉','🔥','💯','❤️','💔','😴','🤝','😇','🥳','😜','🤗','😏','😬','🤯','😱','😳','🥺','😋','😛','🤪','😷','🤒','🤕','👀','🐶','🐱','🌹','🍀','☕','🍺','🎁','⚡','✨','🌟','🌈','☀️','🌙','💬','✅','❌','⚠️','🚀','💡','📌','📎','🎵','⭐','🍜','🍉','🍎','🍰','💻','📱','🎮','⚽','🏀','🥇','😺','🙈','🙉','🙊'];
+
+function insertAtCursor(ta, text) {
+  if (!ta) return;
+  const start = ta.selectionStart || 0;
+  const end = ta.selectionEnd || 0;
+  const val = ta.value || '';
+  ta.value = val.slice(0, start) + text + val.slice(end);
+  const pos = start + text.length;
+  ta.selectionStart = ta.selectionEnd = pos;
+  ta.focus();
+  autoGrow();
+}
+
+function buildEmojiPanel() {
+  const panel = $('#emojiPanel');
+  if (!panel || panel.dataset.built) return;
+  panel.dataset.built = '1';
+  for (const emo of EMOJIS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = emo;
+    b.addEventListener('click', () => insertAtCursor($('#textInput'), emo));
+    panel.appendChild(b);
+  }
+}
+
+function toggleEmojiPanel(force) {
+  const panel = $('#emojiPanel');
+  if (!panel) return;
+  const show = force === undefined ? panel.classList.contains('is-hidden') : !!force;
+  panel.classList.toggle('is-hidden', !show);
+}
+
+function bindEmoji() {
+  buildEmojiPanel();
+  const btn = $('#emojiBtn');
+  if (btn) btn.addEventListener('click', (e) => { e.stopPropagation(); toggleEmojiPanel(); });
+  const panel = $('#emojiPanel');
+  if (panel) panel.addEventListener('click', (e) => e.stopPropagation());
+  document.addEventListener('click', () => toggleEmojiPanel(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleEmojiPanel(false); });
+}
+
+function bindDnd() {
+  const hasFiles = (e) => {
+    const dt = e.dataTransfer;
+    if (!dt) return false;
+    if (dt.types) { for (let i = 0; i < dt.types.length; i += 1) if (dt.types[i] === 'Files') return true; return false; }
+    return !!(dt.files && dt.files.length);
+  };
+  const overlay = $('#dropOverlay');
+  const appVisible = () => { const a = $('#app'); return a && !a.classList.contains('is-hidden'); };
+  let depth = 0;
+  const hide = () => { depth = 0; if (overlay) overlay.classList.add('is-hidden'); };
+  document.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (!appVisible()) return;
+    depth += 1;
+    if (overlay) overlay.classList.remove('is-hidden');
+  });
+  document.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  document.addEventListener('dragleave', () => {
+    if (depth <= 0) return;
+    depth -= 1;
+    if (depth === 0) hide();
+  });
+  document.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+    hide();
+    if (!appVisible() || !files.length) return;
+    addFiles(files);
+    showToast(`已添加 ${files.length} 个文件`, 'info');
+  });
+}
+
 function bindComposer() {
   const ta = $('#textInput');
   ta.addEventListener('input', autoGrow);
@@ -523,6 +603,8 @@ async function init() {
   bindAuth();
   bindApp();
   bindComposer();
+  bindEmoji();
+  bindDnd();
   const u = Session.getUsername();
   if (u) $('#username').value = u;
   const resumed = await resumeSession();
