@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   formatBytes, safeFileName, dayKey, kindOf, sortMessages, dedupeById,
-  mergeMessages, groupByDay, escapeHtml, normalizeUser, formatDayLabel, hashPassword
+  mergeMessages, groupByDay, escapeHtml, normalizeUser, formatDayLabel, hashPassword,
+  categoryOf, VAULT_CATEGORIES
 } from '../js/chat.js';
 
 test('formatBytes 常见单位', () => {
@@ -34,6 +35,28 @@ test('kindOf 识别图片/视频/文件', () => {
   assert.equal(kindOf('', 'photo.JPG'), 'image');
   assert.equal(kindOf('', 'clip.webm'), 'video');
   assert.equal(kindOf('', 'archive.zip'), 'file');
+});
+
+test('categoryOf 归类图片/视频/音频/文档/压缩包/其他', () => {
+  assert.equal(categoryOf('image/png'), 'image');
+  assert.equal(categoryOf('', 'photo.JPG'), 'image');
+  assert.equal(categoryOf('video/mp4', 'clip.mp4'), 'video');
+  assert.equal(categoryOf('audio/mpeg', 'song.mp3'), 'audio');
+  assert.equal(categoryOf('application/pdf', '报告.pdf'), 'doc');
+  assert.equal(categoryOf('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'a.docx'), 'doc');
+  assert.equal(categoryOf('text/plain', 'notes.txt'), 'doc');
+  assert.equal(categoryOf('application/zip', 'pack.zip'), 'archive');
+  assert.equal(categoryOf('application/vnd.rar', 'pack.rar'), 'archive');
+  assert.equal(categoryOf('', 'data.7z'), 'archive');
+  assert.equal(categoryOf('application/octet-stream', 'blob.bin'), 'other');
+  assert.equal(categoryOf('', ''), 'other');
+});
+
+test('VAULT_CATEGORIES 每项都有标签与图标', () => {
+  for (const [id, meta] of Object.entries(VAULT_CATEGORIES)) {
+    assert.ok(meta.label, id + ' 缺少 label');
+    assert.ok(meta.icon, id + ' 缺少 icon');
+  }
 });
 
 test('sortMessages 按时间升序', () => {

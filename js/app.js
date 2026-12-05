@@ -1,11 +1,12 @@
-﻿import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205p';
-import { GitHubAPI, fileToBase64 } from './api.js?v=20261205p';
-import { Session } from './store.js?v=20261205p';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205p';
+﻿import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205r';
+import { GitHubAPI, fileToBase64 } from './api.js?v=20261205r';
+import { Session } from './store.js?v=20261205r';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205r';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
-  groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205p';
+  groupByDay, formatTime, formatDayLabel, escapeHtml,
+  categoryOf, VAULT_CATEGORIES
+} from './chat.js?v=20261205r';
 
 const $ = (s) => document.querySelector(s);
 
@@ -944,12 +945,46 @@ function bindProfile() {
 /* ===== 永久存放（文件库） ===== */
 let vault = { items: [] };
 let vaultView = 'grid';
+let vaultFilter = 'all';
 
 function vaultViewKey() { return 'openchat_vault_view::' + room.id; }
 function loadVaultView() {
   try { return localStorage.getItem(vaultViewKey()) === 'list' ? 'list' : 'grid'; } catch { return 'grid'; }
 }
 function saveVaultView(v) { try { localStorage.setItem(vaultViewKey(), v); } catch {} }
+
+function vaultFilterKey() { return 'openchat_vault_filter::' + room.id; }
+function loadVaultFilter() {
+  try {
+    const saved = localStorage.getItem(vaultFilterKey()) || 'all';
+    return saved === 'all' || VAULT_CATEGORIES[saved] ? saved : 'all';
+  } catch { return 'all'; }
+}
+function saveVaultFilter(v) { try { localStorage.setItem(vaultFilterKey(), v); } catch {} }
+
+function vaultCategoryOf(it) {
+  if (it && it.category && VAULT_CATEGORIES[it.category]) return it.category;
+  const cat = categoryOf(it && it.mime, it && it.name);
+  return VAULT_CATEGORIES[cat] ? cat : 'other';
+}
+
+function vaultFiltersHtml(items) {
+  const counts = {};
+  for (const it of items) {
+    const cat = vaultCategoryOf(it);
+    counts[cat] = (counts[cat] || 0) + 1;
+  }
+  const defs = [{ id: 'all', label: '全部', icon: '📚' }]
+    .concat(Object.entries(VAULT_CATEGORIES).map(([id, meta]) => ({ id, label: meta.label, icon: meta.icon })));
+  let html = '';
+  for (const d of defs) {
+    const n = d.id === 'all' ? items.length : (counts[d.id] || 0);
+    if (d.id !== 'all' && n === 0 && vaultFilter !== d.id) continue;
+    const active = vaultFilter === d.id ? ' is-active' : '';
+    html += `<button type="button" class="vault-chip${active}" data-vault-filter="${d.id}"><span class="chip-icon">${d.icon}</span><span>${escapeHtml(d.label)}</span><span class="chip-count">${n}</span></button>`;
+  }
+  return html;
+}
 
 function vaultTimeLabel(iso) {
   const d = new Date(iso);
@@ -962,10 +997,11 @@ function vaultTimeLabel(iso) {
 
 function vaultItemHtml(it) {
   const kind = it.kind || 'file';
-  const icon = kind === 'image' ? '🖼️' : kind === 'video' ? '🎬' : '📄';
+  const meta = VAULT_CATEGORIES[vaultCategoryOf(it)] || VAULT_CATEGORIES.other;
+  const badge = `<span class="vault-badge">${escapeHtml(meta.label)}</span>`;
   const thumb = kind === 'image'
-    ? `<div class="vault-thumb" data-vault-thumb="${escapeHtml(it.path)}"><span class="vault-thumb-ph">🖼️</span></div>`
-    : `<div class="vault-thumb"><span class="vault-thumb-icon">${icon}</span></div>`;
+    ? `<div class="vault-thumb" data-vault-thumb="${escapeHtml(it.path)}">${badge}<span class="vault-thumb-ph">🖼️</span></div>`
+    : `<div class="vault-thumb">${badge}<span class="vault-thumb-icon">${meta.icon}</span></div>`;
   const previewBtn = (kind === 'image' || kind === 'video')
     ? `<button type="button" class="ghost-btn sm" data-vault-action="preview" data-vault-id="${escapeHtml(it.id)}">预览</button>` : '';
   return `<div class="vault-item">
@@ -990,14 +1026,20 @@ function renderVault() {
   document.querySelectorAll('[data-vault-view]').forEach((b) => {
     b.classList.toggle('is-active', b.getAttribute('data-vault-view') === vaultView);
   });
-  const items = vault.items.slice().sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
+  const all = vault.items.slice().sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
+  const filtersEl = $('#vaultFilters');
+  if (filtersEl) filtersEl.innerHTML = vaultFiltersHtml(all);
+  const items = vaultFilter === 'all' ? all : all.filter((it) => vaultCategoryOf(it) === vaultFilter);
   listEl.innerHTML = items.map(vaultItemHtml).join('');
   const emptyEl = $('#vaultEmpty');
-  if (emptyEl) emptyEl.classList.toggle('is-hidden', items.length > 0);
+  if (emptyEl) {
+    emptyEl.textContent = vaultFilter === 'all' ? '还没有存放任何文件' : '该分类下还没有文件';
+    emptyEl.classList.toggle('is-hidden', items.length > 0);
+  }
   const sub = $('#vaultSub');
   if (sub) {
-    const total = items.reduce((sum, it) => sum + (Number(it.size) || 0), 0);
-    sub.textContent = `${items.length} 个文件 · 共 ${formatBytes(total)}`;
+    const total = all.reduce((sum, it) => sum + (Number(it.size) || 0), 0);
+    sub.textContent = `${all.length} 个文件 · 共 ${formatBytes(total)}`;
   }
   hydrateVaultThumbs(listEl);
 }
@@ -1032,6 +1074,7 @@ async function openVault() {
   const pathEl = $('#vaultPath');
   if (pathEl) pathEl.textContent = `${CONFIG.owner}/${room.repo}/${CONFIG.vaultDir}`;
   vaultView = loadVaultView();
+  vaultFilter = loadVaultFilter();
   renderVault();
   page.classList.remove('is-hidden');
   await refreshVault();
@@ -1048,6 +1091,7 @@ async function vaultUpload(files) {
   if (!api || !me) return;
   const list = Array.from(files || []).filter(Boolean);
   if (!list.length) return;
+  if (vaultFilter !== 'all') { vaultFilter = 'all'; saveVaultFilter('all'); }
   const btn = $('#vaultUploadBtn');
   if (btn) { btn.disabled = true; btn.textContent = '上传中…'; }
   let ok = 0;
@@ -1146,6 +1190,14 @@ function bindVault() {
   const page = $('#vaultPage');
   if (page) {
     page.addEventListener('click', (e) => {
+      const chip = e.target.closest && e.target.closest('[data-vault-filter]');
+      if (chip) {
+        const next = chip.getAttribute('data-vault-filter');
+        vaultFilter = next === 'all' || VAULT_CATEGORIES[next] ? next : 'all';
+        saveVaultFilter(vaultFilter);
+        renderVault();
+        return;
+      }
       const btn = e.target.closest && e.target.closest('[data-vault-action]');
       if (!btn) return;
       const id = btn.getAttribute('data-vault-id');

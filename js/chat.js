@@ -40,6 +40,32 @@ export function kindOf(mime, name = '') {
   return 'file';
 }
 
+// 永久存放的分类：图片 / 视频 / 音频 / 文档 / 压缩包 / 其他
+export const VAULT_CATEGORIES = {
+  image: { label: '图片', icon: '🖼️' },
+  video: { label: '视频', icon: '🎬' },
+  audio: { label: '音频', icon: '🎵' },
+  doc: { label: '文档', icon: '📄' },
+  archive: { label: '压缩包', icon: '🗂️' },
+  other: { label: '其他', icon: '📦' }
+};
+
+export function categoryOf(mime, name = '') {
+  const m = String(mime || '').toLowerCase();
+  const ext = (String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || '';
+  if (m.startsWith('image/')) return 'image';
+  if (m.startsWith('video/')) return 'video';
+  if (m.startsWith('audio/')) return 'audio';
+  if (/zip|rar|7z|tar|gzip|x-bzip|x-xz|compressed/.test(m)) return 'archive';
+  if (/^application\/(pdf|msword|vnd\.|json|xml|rtf)|^text\//.test(m)) return 'doc';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif', 'heic', 'ico', 'tiff'].includes(ext)) return 'image';
+  if (['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi', 'flv', 'wmv'].includes(ext)) return 'video';
+  if (['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'wma', 'opus'].includes(ext)) return 'audio';
+  if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'iso'].includes(ext)) return 'archive';
+  if (['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'csv', 'json', 'xml', 'html', 'htm', 'rtf', 'epub'].includes(ext)) return 'doc';
+  return 'other';
+}
+
 export function sortMessages(list) {
   return [...list].sort((a, b) => new Date(a.time) - new Date(b.time));
 }
