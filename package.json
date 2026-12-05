@@ -1,0 +1,11 @@
+{
+  "name": "openchat",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "基于 GitHub 存储的开源聊天室静态站点",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "test": "node --test tests/*.test.js"
+  }
+}

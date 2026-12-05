@@ -1,0 +1,235 @@
+import { CONFIG } from './config.js';
+import { hashPassword, normalizeUser } from './chat.js';
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const clean = String(b64 || '').replace(/\s/g, '');
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+export function utf8ToBase64(str) { return bytesToBase64(new TextEncoder().encode(str)); }
+export function base64ToUtf8(b64) { return new TextDecoder().decode(base64ToBytes(b64)); }
+
+async function fileToBase64(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  return bytesToBase64(buf);
+}
+
+export class GitHubAPI {
+  constructor(token, owner, repo, branch) {
+    this.token = token;
+    this.owner = owner || CONFIG.owner;
+    this.repo = repo || CONFIG.repo;
+    this.branch = branch || CONFIG.branch;
+  }
+
+  headers(extra) {
+    return {
+      Authorization: `Bearer ${this.token}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...extra
+    };
+  }
+
+  contentsUrl(path) {
+    const enc = String(path).split('/').map(encodeURIComponent).join('/');
+    return `https://api.github.com/repos/${this.owner}/${this.repo}/contents/${enc}`;
+  }
+
+  async request(url, opts = {}) {
+    const res = await fetch(url, {
+      ...opts,
+      headers: this.headers({ Accept: 'application/vnd.github+json', ...(opts.headers || {}) })
+    });
+    if (!res.ok) {
+      let message = `请求失败 (${res.status})`;
+      try {
+        const body = await res.json();
+        if (body && body.message) message = body.message;
+      } catch {}
+      const err = new Error(message);
+      err.status = res.status;
+      throw err;
+    }
+    return res;
+  }
+
+  async getUser() {
+    const res = await this.request('https://api.github.com/user');
+    return res.json();
+  }
+
+  async getRepo() {
+    const res = await this.request(`https://api.github.com/repos/${this.owner}/${this.repo}`);
+    return res.json();
+  }
+
+  async listDir(path) {
+    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+      headers: this.headers({ Accept: 'application/vnd.github+json' })
+    });
+    if (res.status === 404) return [];
+    if (!res.ok) {
+      const err = new Error(`读取目录失败 (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    return Array.isArray(data) ? data : [];
+  }
+
+  async getFile(path) {
+    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+      headers: this.headers({ Accept: 'application/vnd.github+json' })
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const err = new Error(`读取文件失败 (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    if (!data || data.type !== 'file') return null;
+    const text = data.content ? base64ToUtf8(data.content) : '';
+    return { sha: data.sha, text, size: data.size };
+  }
+
+  async getRawText(path) {
+    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+      headers: this.headers({ Accept: 'application/vnd.github.v3.raw' })
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const err = new Error(`读取文件失败 (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return res.text();
+  }
+
+  async getBlob(path) {
+    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+      headers: this.headers({ Accept: 'application/vnd.github.v3.raw' })
+    });
+    if (!res.ok) {
+      const err = new Error(`读取附件失败 (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return res.blob();
+  }
+
+  async putFile(path, base64Content, message, sha) {
+    const body = { message, content: base64Content, branch: this.branch };
+    if (sha) body.sha = sha;
+    const res = await this.request(this.contentsUrl(path), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return res.json();
+  }
+
+  async deleteFile(path, message, sha) {
+    await this.request(this.contentsUrl(path), {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, sha, branch: this.branch })
+    });
+  }
+
+  async loadUsers() {
+    const file = await this.getFile(CONFIG.usersFile);
+    if (!file || !file.text) return [];
+    try {
+      const arr = JSON.parse(file.text);
+      return Array.isArray(arr) ? arr.map(normalizeUser).filter(Boolean) : [];
+    } catch { return []; }
+  }
+
+  async saveUsers(users) {
+    const file = await this.getFile(CONFIG.usersFile);
+    const content = utf8ToBase64(JSON.stringify(users, null, 2));
+    await this.putFile(CONFIG.usersFile, content, `accounts: update (${users.length})`, file ? file.sha : undefined);
+  }
+
+  async register(username, password) {
+    const users = await this.loadUsers();
+    if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      throw new Error('该用户名已被注册');
+    }
+    const passwordHash = await hashPassword(password, CONFIG.passwordSalt);
+    users.push({ username, passwordHash, token: this.token, createdAt: new Date().toISOString() });
+    await this.saveUsers(users);
+    return { username };
+  }
+
+  async login(username, password) {
+    const users = await this.loadUsers();
+    const rec = users.find((u) => u.username.toLowerCase() === username.toLowerCase());
+    if (!rec) throw new Error('用户不存在，请先注册');
+    const hash = await hashPassword(password, CONFIG.passwordSalt);
+    if (hash !== rec.passwordHash) throw new Error('用户名或密码不正确');
+    return rec;
+  }
+
+  async loadRecentMessages(days) {
+    const files = await this.listDir(CONFIG.messagesDir);
+    const names = files
+      .filter((f) => f.type === 'file' && f.name.endsWith('.json'))
+      .map((f) => f.name)
+      .sort();
+    const recent = names.slice(-days);
+    const all = [];
+    for (const name of recent) {
+      const text = await this.getRawText(`${CONFIG.messagesDir}/${name}`);
+      if (!text) continue;
+      try {
+        const arr = JSON.parse(text);
+        if (Array.isArray(arr)) all.push(...arr);
+      } catch {}
+    }
+    return all;
+  }
+
+  async appendMessage(day, msg) {
+    const path = `${CONFIG.messagesDir}/${day}.json`;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const file = await this.getFile(path);
+      let arr = [];
+      if (file && file.text) {
+        try { const parsed = JSON.parse(file.text); if (Array.isArray(parsed)) arr = parsed; } catch {}
+      }
+      if (!arr.some((m) => m && m.id === msg.id)) arr.push(msg);
+      const content = utf8ToBase64(JSON.stringify(arr, null, 2));
+      try {
+        await this.putFile(path, content, `chat: ${day} · ${msg.author}`, file ? file.sha : undefined);
+        return;
+      } catch (err) {
+        if ((err.status === 409 || err.status === 422) && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  async uploadMedia(messageId, file, safeName) {
+    const path = `${CONFIG.mediaDir}/${messageId}/${safeName}`;
+    const b64 = await fileToBase64(file);
+    await this.putFile(path, b64, `media: ${safeName}`);
+    return { path };
+  }
+}
