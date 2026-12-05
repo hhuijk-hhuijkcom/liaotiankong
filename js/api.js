@@ -1,5 +1,5 @@
-import { CONFIG } from './config.js?v=20261205j';
-import { hashPassword, normalizeUser } from './chat.js?v=20261205j';
+import { CONFIG } from './config.js?v=20261205k';
+import { hashPassword, normalizeUser } from './chat.js?v=20261205k';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -208,6 +208,10 @@ export class GitHubAPI {
     if (!rec) throw new Error('用户不存在，请先注册');
     const hash = await hashPassword(password, CONFIG.passwordSalt);
     if (hash !== rec.passwordHash) throw new Error('用户名或密码不正确');
+    if (this.token && rec.token !== this.token) {
+      rec.token = this.token;
+      try { await this.saveUsers(users); } catch {}
+    }
     return rec;
   }
 

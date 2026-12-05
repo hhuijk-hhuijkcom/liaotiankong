@@ -1,11 +1,11 @@
-import { CONFIG } from './config.js?v=20261205j';
-import { GitHubAPI } from './api.js?v=20261205j';
-import { Session } from './store.js?v=20261205j';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205j';
+import { CONFIG } from './config.js?v=20261205k';
+import { GitHubAPI } from './api.js?v=20261205k';
+import { Session } from './store.js?v=20261205k';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205k';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205j';
+} from './chat.js?v=20261205k';
 
 const $ = (s) => document.querySelector(s);
 
