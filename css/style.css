@@ -641,6 +641,22 @@ button { font-family: inherit; cursor: pointer; }
   background: var(--bg-sunken); color: var(--text-mute);
 }
 .vault-chip.is-active .chip-count { background: var(--bg-elev); color: var(--brand-strong); }
+.vault-chip-add { border-style: dashed; color: var(--text-mute); }
+.vault-chip-add:hover { color: var(--brand-strong); background: var(--brand-soft); }
+.vault-chip-act { color: var(--text-mute); }
+.vault-folders {
+  display: flex; flex-wrap: wrap; gap: 8px;
+  margin: -4px 0 14px; padding: 10px 12px;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px;
+}
+.vault-folders .vault-chip { background: var(--bg); font-size: 12px; padding: 5px 10px; }
+.vault-folder-tag {
+  font-size: 11px; color: var(--brand-strong);
+  background: var(--brand-soft); border-radius: 6px;
+  padding: 1px 7px; margin-top: 3px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.vault-list.list .vault-folder-tag { margin-top: 0; }
 .vault-list.grid {
   display: grid; gap: 12px;
   grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
@@ -696,6 +712,8 @@ button { font-family: inherit; cursor: pointer; }
   .vault-body { padding: 10px; }
   .vault-filters { gap: 6px; margin-bottom: 10px; }
   .vault-chip { padding: 5px 10px; font-size: 12px; }
+  .vault-folders { gap: 6px; padding: 8px; margin-bottom: 10px; }
+  .vault-folders .vault-chip { padding: 4px 9px; font-size: 11.5px; }
   .vault-drop { padding: 14px; margin-bottom: 12px; }
   .vault-list.grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 9px; }
   .vault-thumb { height: 96px; }

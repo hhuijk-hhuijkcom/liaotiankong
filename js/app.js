@@ -1,12 +1,12 @@
-﻿import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205r';
-import { GitHubAPI, fileToBase64 } from './api.js?v=20261205r';
-import { Session } from './store.js?v=20261205r';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205r';
+﻿import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205s';
+import { GitHubAPI, fileToBase64 } from './api.js?v=20261205s';
+import { Session } from './store.js?v=20261205s';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205s';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261205r';
+} from './chat.js?v=20261205s';
 
 const $ = (s) => document.querySelector(s);
 
@@ -87,6 +87,7 @@ async function onAuthSubmit(e) {
     const rec = await client.login(username, password);
     api = client;
     me = { username: rec.username };
+    saveRoaming({ username: rec.username, passwordHash: rec.passwordHash, token });
     const remember = $('#remember') ? $('#remember').checked : true;
     Session.set(room.id, token, me.username, remember);
     enterApp();
@@ -112,6 +113,7 @@ async function resumeSession() {
     }
     api = client;
     me = { username: rec.username };
+    saveRoaming({ username: rec.username, passwordHash: rec.passwordHash, token });
     usersMap = new Map(users.map((u) => [u.username.toLowerCase(), u]));
     usersLoaded = true;
     enterApp();
@@ -121,6 +123,71 @@ async function resumeSession() {
       Session.clear(room.id);
       showToast('登录已失效，请重新登录', 'error');
     }
+    return false;
+  }
+}
+
+/* ===== 账号漫游：在一个聊天室登录后，切换到另一个聊天室时自动注册同名账号 ===== */
+const ROAMING_KEY = 'openchat_roaming';
+
+function saveRoaming(rec) {
+  if (!rec || !rec.username || !rec.passwordHash || !rec.token) return;
+  try {
+    localStorage.setItem(ROAMING_KEY, JSON.stringify({
+      username: rec.username,
+      passwordHash: rec.passwordHash,
+      token: rec.token,
+      at: new Date().toISOString()
+    }));
+  } catch {}
+}
+
+function loadRoaming() {
+  try {
+    const raw = localStorage.getItem(ROAMING_KEY);
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    if (!o || !o.username || !o.passwordHash || !o.token) return null;
+    return o;
+  } catch { return null; }
+}
+
+function clearRoaming() {
+  try { localStorage.removeItem(ROAMING_KEY); } catch {}
+}
+
+async function tryAutoEnroll() {
+  const roam = loadRoaming();
+  if (!roam) return false;
+  if (Session.getToken(room.id)) return false;
+  try {
+    const client = new GitHubAPI(roam.token, CONFIG.owner, room.repo, CONFIG.branch);
+    await client.getUser();
+    const users = await client.loadUsers();
+    const exist = users.find((u) => u.username.toLowerCase() === roam.username.toLowerCase());
+    if (exist) {
+      if (exist.passwordHash !== roam.passwordHash) {
+        showToast('当前聊天室已有同名账号，请手动登录', 'info');
+        return false;
+      }
+    } else {
+      users.push({
+        username: roam.username,
+        passwordHash: roam.passwordHash,
+        token: roam.token,
+        createdAt: new Date().toISOString()
+      });
+      await client.saveUsers(users);
+    }
+    api = client;
+    me = { username: exist ? exist.username : roam.username };
+    usersMap = new Map(users.map((u) => [u.username.toLowerCase(), u]));
+    usersLoaded = true;
+    Session.set(room.id, roam.token, me.username, true);
+    enterApp();
+    showToast(exist ? `已自动登录${room.name}` : `已用原账号自动注册并登录${room.name}`, 'success');
+    return true;
+  } catch {
     return false;
   }
 }
@@ -138,6 +205,7 @@ async function enterApp() {
 function logout() {
   stopPolling();
   closeVault();
+  clearRoaming();
   Session.clear(room.id);
   api = null;
   me = null;
@@ -942,10 +1010,11 @@ function bindProfile() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeProfile(); });
 }
 
-/* ===== 永久存放（文件库） ===== */
-let vault = { items: [] };
+/* ===== 永久存放（文件库，独立存放在仓库 vault/ 下） ===== */
+let vault = { categories: [], items: [] };
 let vaultView = 'grid';
 let vaultFilter = 'all';
+let vaultFolder = '';
 
 function vaultViewKey() { return 'openchat_vault_view::' + room.id; }
 function loadVaultView() {
@@ -955,34 +1024,109 @@ function saveVaultView(v) { try { localStorage.setItem(vaultViewKey(), v); } cat
 
 function vaultFilterKey() { return 'openchat_vault_filter::' + room.id; }
 function loadVaultFilter() {
-  try {
-    const saved = localStorage.getItem(vaultFilterKey()) || 'all';
-    return saved === 'all' || VAULT_CATEGORIES[saved] ? saved : 'all';
-  } catch { return 'all'; }
+  try { return localStorage.getItem(vaultFilterKey()) || 'all'; } catch { return 'all'; }
 }
 function saveVaultFilter(v) { try { localStorage.setItem(vaultFilterKey(), v); } catch {} }
 
+function defaultVaultCategories() {
+  return Object.entries(VAULT_CATEGORIES).map(([id, meta]) => ({ id, name: meta.label, icon: meta.icon, folders: [] }));
+}
+
+function normalizeVaultCategories(raw) {
+  const src = Array.isArray(raw) && raw.length ? raw : defaultVaultCategories();
+  const seen = new Set();
+  const out = [];
+  for (const c of src) {
+    if (!c || typeof c !== 'object') continue;
+    const id = String(c.id || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const folderSeen = new Set();
+    const folders = [];
+    for (const f of (Array.isArray(c.folders) ? c.folders : [])) {
+      if (!f || typeof f !== 'object') continue;
+      const fid = String(f.id || '').trim();
+      if (!fid || folderSeen.has(fid)) continue;
+      folderSeen.add(fid);
+      folders.push({ id: fid, name: String(f.name || '未命名'), createdAt: f.createdAt || '' });
+    }
+    const fallback = VAULT_CATEGORIES[id] || { label: '未命名', icon: '🏷️' };
+    out.push({
+      id,
+      name: String(c.name || fallback.label),
+      icon: String(c.icon || fallback.icon),
+      folders
+    });
+  }
+  return out.length ? out : defaultVaultCategories();
+}
+
+function ensureVault() {
+  if (!Array.isArray(vault.items)) vault.items = [];
+  vault.categories = normalizeVaultCategories(vault.categories);
+}
+
 function vaultCategoryOf(it) {
-  if (it && it.category && VAULT_CATEGORIES[it.category]) return it.category;
-  const cat = categoryOf(it && it.mime, it && it.name);
-  return VAULT_CATEGORIES[cat] ? cat : 'other';
+  ensureVault();
+  const saved = it && it.category;
+  if (saved && vault.categories.some((c) => c.id === saved)) return saved;
+  const guess = categoryOf(it && it.mime, it && it.name);
+  if (vault.categories.some((c) => c.id === guess)) return guess;
+  return vault.categories[0] ? vault.categories[0].id : 'other';
+}
+
+function vaultCatById(id) {
+  ensureVault();
+  return vault.categories.find((c) => c.id === id) || null;
+}
+
+function vaultFolderOf(it) {
+  const cat = vaultCatById(vaultCategoryOf(it));
+  const fid = it && it.folder ? String(it.folder) : '';
+  if (!cat || !fid) return '';
+  return cat.folders.some((f) => f.id === fid) ? fid : '';
+}
+
+function vaultFolderName(it) {
+  const fid = vaultFolderOf(it);
+  if (!fid) return '';
+  const cat = vaultCatById(vaultCategoryOf(it));
+  const f = cat && cat.folders.find((x) => x.id === fid);
+  return f ? f.name : '';
 }
 
 function vaultFiltersHtml(items) {
+  ensureVault();
   const counts = {};
   for (const it of items) {
     const cat = vaultCategoryOf(it);
     counts[cat] = (counts[cat] || 0) + 1;
   }
-  const defs = [{ id: 'all', label: '全部', icon: '📚' }]
-    .concat(Object.entries(VAULT_CATEGORIES).map(([id, meta]) => ({ id, label: meta.label, icon: meta.icon })));
-  let html = '';
-  for (const d of defs) {
-    const n = d.id === 'all' ? items.length : (counts[d.id] || 0);
-    if (d.id !== 'all' && n === 0 && vaultFilter !== d.id) continue;
-    const active = vaultFilter === d.id ? ' is-active' : '';
-    html += `<button type="button" class="vault-chip${active}" data-vault-filter="${d.id}"><span class="chip-icon">${d.icon}</span><span>${escapeHtml(d.label)}</span><span class="chip-count">${n}</span></button>`;
+  const allActive = vaultFilter === 'all' ? ' is-active' : '';
+  let html = `<button type="button" class="vault-chip${allActive}" data-vault-filter="all"><span class="chip-icon">📚</span><span>全部</span><span class="chip-count">${items.length}</span></button>`;
+  for (const c of vault.categories) {
+    const n = counts[c.id] || 0;
+    if (n === 0 && vaultFilter !== c.id && vaultFilter !== 'all') continue;
+    if (n === 0 && vaultFilter === 'all') continue;
+    const active = vaultFilter === c.id ? ' is-active' : '';
+    html += `<button type="button" class="vault-chip${active}" data-vault-filter="${escapeHtml(c.id)}"><span class="chip-icon">${c.icon}</span><span>${escapeHtml(c.name)}</span><span class="chip-count">${n}</span></button>`;
   }
+  html += '<button type="button" class="vault-chip vault-chip-add" data-vault-add="category"><span class="chip-icon">＋</span><span>分类</span></button>';
+  if (vaultFilter !== 'all') {
+    html += '<button type="button" class="vault-chip vault-chip-act" data-vault-rename="category">✎ 改名</button>';
+  }
+  return html;
+}
+
+function vaultFoldersHtml(cat) {
+  if (!cat) return '';
+  let html = `<button type="button" class="vault-chip${vaultFolder ? '' : ' is-active'}" data-vault-folder=""><span class="chip-icon">📂</span><span>全部文件</span></button>`;
+  for (const f of cat.folders) {
+    const active = vaultFolder === f.id ? ' is-active' : '';
+    html += `<button type="button" class="vault-chip${active}" data-vault-folder="${escapeHtml(f.id)}"><span class="chip-icon">📁</span><span>${escapeHtml(f.name)}</span></button>`;
+  }
+  html += '<button type="button" class="vault-chip vault-chip-add" data-vault-add="folder"><span class="chip-icon">＋</span><span>文件夹</span></button>';
+  if (vaultFolder) html += '<button type="button" class="vault-chip vault-chip-act" data-vault-rename="folder">✎ 改名</button>';
   return html;
 }
 
@@ -997,11 +1141,13 @@ function vaultTimeLabel(iso) {
 
 function vaultItemHtml(it) {
   const kind = it.kind || 'file';
-  const meta = VAULT_CATEGORIES[vaultCategoryOf(it)] || VAULT_CATEGORIES.other;
-  const badge = `<span class="vault-badge">${escapeHtml(meta.label)}</span>`;
+  const cat = vaultCatById(vaultCategoryOf(it)) || { name: '未分类', icon: '📦' };
+  const badge = `<span class="vault-badge">${escapeHtml(cat.name)}</span>`;
   const thumb = kind === 'image'
     ? `<div class="vault-thumb" data-vault-thumb="${escapeHtml(it.path)}">${badge}<span class="vault-thumb-ph">🖼️</span></div>`
-    : `<div class="vault-thumb">${badge}<span class="vault-thumb-icon">${meta.icon}</span></div>`;
+    : `<div class="vault-thumb">${badge}<span class="vault-thumb-icon">${cat.icon}</span></div>`;
+  const folderName = vaultFolderName(it);
+  const folderTag = folderName ? `<span class="vault-folder-tag" title="${escapeHtml(folderName)}">📁 ${escapeHtml(folderName)}</span>` : '';
   const previewBtn = (kind === 'image' || kind === 'video')
     ? `<button type="button" class="ghost-btn sm" data-vault-action="preview" data-vault-id="${escapeHtml(it.id)}">预览</button>` : '';
   return `<div class="vault-item">
@@ -1009,6 +1155,7 @@ function vaultItemHtml(it) {
     <div class="vault-info">
       <span class="vault-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</span>
       <span class="vault-meta">${formatBytes(it.size)} · ${escapeHtml(it.uploader || '未知')} · ${vaultTimeLabel(it.time)}</span>
+      ${folderTag}
     </div>
     <div class="vault-item-actions">
       ${previewBtn}
@@ -1021,19 +1168,40 @@ function vaultItemHtml(it) {
 function renderVault() {
   const listEl = $('#vaultList');
   if (!listEl) return;
+  ensureVault();
+  if (vaultFilter !== 'all' && !vault.categories.some((c) => c.id === vaultFilter)) {
+    vaultFilter = 'all';
+    vaultFolder = '';
+  }
+  if (vaultFilter === 'all') vaultFolder = '';
+  const cat = vaultFilter === 'all' ? null : vault.categories.find((c) => c.id === vaultFilter);
+  if (cat && vaultFolder && !cat.folders.some((f) => f.id === vaultFolder)) vaultFolder = '';
+
   vaultView = vaultView === 'list' ? 'list' : 'grid';
   listEl.className = 'vault-list ' + vaultView;
   document.querySelectorAll('[data-vault-view]').forEach((b) => {
     b.classList.toggle('is-active', b.getAttribute('data-vault-view') === vaultView);
   });
+
   const all = vault.items.slice().sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
   const filtersEl = $('#vaultFilters');
   if (filtersEl) filtersEl.innerHTML = vaultFiltersHtml(all);
-  const items = vaultFilter === 'all' ? all : all.filter((it) => vaultCategoryOf(it) === vaultFilter);
+  const foldersEl = $('#vaultFolders');
+  if (foldersEl) {
+    foldersEl.innerHTML = vaultFoldersHtml(cat);
+    foldersEl.classList.toggle('is-hidden', !cat);
+  }
+
+  let items = all;
+  if (cat) items = items.filter((it) => vaultCategoryOf(it) === cat.id);
+  if (vaultFolder) items = items.filter((it) => vaultFolderOf(it) === vaultFolder);
   listEl.innerHTML = items.map(vaultItemHtml).join('');
+
   const emptyEl = $('#vaultEmpty');
   if (emptyEl) {
-    emptyEl.textContent = vaultFilter === 'all' ? '还没有存放任何文件' : '该分类下还没有文件';
+    emptyEl.textContent = vaultFilter === 'all'
+      ? '还没有存放任何文件'
+      : (vaultFolder ? '该文件夹下还没有文件' : '该分类下还没有文件');
     emptyEl.classList.toggle('is-hidden', items.length > 0);
   }
   const sub = $('#vaultSub');
@@ -1061,6 +1229,7 @@ async function refreshVault() {
   if (!api) return;
   try {
     vault = await api.loadVault();
+    ensureVault();
     renderVault();
   } catch (err) {
     showToast('读取存放文件失败：' + (err.message || '未知错误'), 'error');
@@ -1075,6 +1244,7 @@ async function openVault() {
   if (pathEl) pathEl.textContent = `${CONFIG.owner}/${room.repo}/${CONFIG.vaultDir}`;
   vaultView = loadVaultView();
   vaultFilter = loadVaultFilter();
+  vaultFolder = '';
   renderVault();
   page.classList.remove('is-hidden');
   await refreshVault();
@@ -1091,7 +1261,8 @@ async function vaultUpload(files) {
   if (!api || !me) return;
   const list = Array.from(files || []).filter(Boolean);
   if (!list.length) return;
-  if (vaultFilter !== 'all') { vaultFilter = 'all'; saveVaultFilter('all'); }
+  const targetCat = vaultFilter !== 'all' ? vaultFilter : '';
+  const targetFolder = vaultFilter !== 'all' ? vaultFolder : '';
   const btn = $('#vaultUploadBtn');
   if (btn) { btn.disabled = true; btn.textContent = '上传中…'; }
   let ok = 0;
@@ -1104,6 +1275,13 @@ async function vaultUpload(files) {
       try {
         const id = makeId();
         const path = await api.uploadVaultFile(id, f, safeFileName(f.name));
+        let catId = targetCat;
+        if (!catId) {
+          const guess = categoryOf(f.type, f.name);
+          catId = vault.categories.some((c) => c.id === guess)
+            ? guess
+            : (vault.categories[0] ? vault.categories[0].id : 'other');
+        }
         vault.items.push({
           id,
           name: f.name,
@@ -1111,6 +1289,8 @@ async function vaultUpload(files) {
           size: f.size,
           mime: f.type || '',
           kind: kindOf(f.type, f.name),
+          category: catId,
+          folder: targetFolder || '',
           uploader: me.username,
           time: new Date().toISOString()
         });
@@ -1128,6 +1308,93 @@ async function vaultUpload(files) {
     showToast('保存失败：' + (err.message || '未知错误'), 'error');
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '上传文件'; }
+  }
+}
+
+async function vaultCreateCategory() {
+  if (!api || !me) return;
+  const input = window.prompt('新分类名称', '');
+  if (input === null) return;
+  const name = String(input).trim();
+  if (!name) { showToast('分类名称不能为空', 'error'); return; }
+  ensureVault();
+  const id = 'cat-' + makeId();
+  vault.categories.push({ id, name, icon: '🏷️', folders: [] });
+  try {
+    await api.saveVault(vault);
+    vaultFilter = id;
+    vaultFolder = '';
+    saveVaultFilter(id);
+    renderVault();
+    showToast(`已创建分类「${name}」`, 'success');
+  } catch (err) {
+    vault.categories = vault.categories.filter((c) => c.id !== id);
+    renderVault();
+    showToast('创建分类失败：' + (err.message || '未知错误'), 'error');
+  }
+}
+
+async function vaultRenameCategory() {
+  const cat = vaultFilter === 'all' ? null : vaultCatById(vaultFilter);
+  if (!cat) return;
+  const input = window.prompt('重命名分类', cat.name);
+  if (input === null) return;
+  const name = String(input).trim();
+  if (!name || name === cat.name) return;
+  const old = cat.name;
+  cat.name = name;
+  try {
+    await api.saveVault(vault);
+    renderVault();
+    showToast('分类已重命名', 'success');
+  } catch (err) {
+    cat.name = old;
+    renderVault();
+    showToast('重命名失败：' + (err.message || '未知错误'), 'error');
+  }
+}
+
+async function vaultCreateFolder() {
+  const cat = vaultFilter === 'all' ? null : vaultCatById(vaultFilter);
+  if (!cat) { showToast('请先选择一个分类', 'info'); return; }
+  const input = window.prompt(`在「${cat.name}」里新建文件夹`, '');
+  if (input === null) return;
+  const name = String(input).trim();
+  if (!name) { showToast('文件夹名称不能为空', 'error'); return; }
+  const id = 'fd-' + makeId();
+  try {
+    // Git 不能提交空目录，这里会写入一个名为 1 的空白文件占位
+    await api.createVaultFolder(cat.id, id);
+    cat.folders.push({ id, name, createdAt: new Date().toISOString() });
+    await api.saveVault(vault);
+    vaultFolder = id;
+    renderVault();
+    showToast(`已新建文件夹「${name}」`, 'success');
+  } catch (err) {
+    cat.folders = cat.folders.filter((f) => f.id !== id);
+    renderVault();
+    showToast('新建文件夹失败：' + (err.message || '未知错误'), 'error');
+  }
+}
+
+async function vaultRenameFolder() {
+  const cat = vaultFilter === 'all' ? null : vaultCatById(vaultFilter);
+  const folder = cat && cat.folders.find((f) => f.id === vaultFolder);
+  if (!folder) return;
+  const input = window.prompt('重命名文件夹', folder.name);
+  if (input === null) return;
+  const name = String(input).trim();
+  if (!name || name === folder.name) return;
+  const old = folder.name;
+  folder.name = name;
+  try {
+    await api.saveVault(vault);
+    renderVault();
+    showToast('文件夹已重命名', 'success');
+  } catch (err) {
+    folder.name = old;
+    renderVault();
+    showToast('重命名失败：' + (err.message || '未知错误'), 'error');
   }
 }
 
@@ -1158,7 +1425,7 @@ async function vaultDelete(it) {
   if (!window.confirm(`确定从永久存放中删除「${it.name}」吗？`)) return;
   try {
     await api.removeFile(it.path);
-    vault = { items: vault.items.filter((x) => x.id !== it.id) };
+    vault.items = vault.items.filter((x) => x.id !== it.id);
     await api.saveVault(vault);
     renderVault();
     showToast('已删除', 'success');
@@ -1190,10 +1457,29 @@ function bindVault() {
   const page = $('#vaultPage');
   if (page) {
     page.addEventListener('click', (e) => {
+      const addBtn = e.target.closest && e.target.closest('[data-vault-add]');
+      if (addBtn) {
+        if (addBtn.getAttribute('data-vault-add') === 'category') vaultCreateCategory();
+        else vaultCreateFolder();
+        return;
+      }
+      const renBtn = e.target.closest && e.target.closest('[data-vault-rename]');
+      if (renBtn) {
+        if (renBtn.getAttribute('data-vault-rename') === 'category') vaultRenameCategory();
+        else vaultRenameFolder();
+        return;
+      }
+      const folderChip = e.target.closest && e.target.closest('[data-vault-folder]');
+      if (folderChip) {
+        vaultFolder = folderChip.getAttribute('data-vault-folder') || '';
+        renderVault();
+        return;
+      }
       const chip = e.target.closest && e.target.closest('[data-vault-filter]');
       if (chip) {
         const next = chip.getAttribute('data-vault-filter');
-        vaultFilter = next === 'all' || VAULT_CATEGORIES[next] ? next : 'all';
+        vaultFilter = next === 'all' || vaultCatById(next) ? next : 'all';
+        vaultFolder = '';
         saveVaultFilter(vaultFilter);
         renderVault();
         return;
@@ -1336,7 +1622,10 @@ async function init() {
   const u = Session.getUsername(room.id);
   if (u) $('#username').value = u;
   const resumed = await resumeSession();
-  if (!resumed) $('#authScreen').classList.remove('is-hidden');
+  if (!resumed) {
+    const enrolled = await tryAutoEnroll();
+    if (!enrolled) $('#authScreen').classList.remove('is-hidden');
+  }
 }
 
 init();

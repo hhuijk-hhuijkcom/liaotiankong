@@ -1,5 +1,5 @@
-﻿import { CONFIG, defaultRoom } from './config.js?v=20261205r';
-import { hashPassword, normalizeUser } from './chat.js?v=20261205r';
+﻿import { CONFIG, defaultRoom } from './config.js?v=20261205s';
+import { hashPassword, normalizeUser } from './chat.js?v=20261205s';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -285,25 +285,39 @@ export class GitHubAPI {
     return path;
   }
 
-  // ===== 永久存放：元数据 chat/files.json + 文件 chat/files/<id>/<name> =====
+  // ===== 永久存放：独立在 vault/ 下，不受聊天清理脚本影响 =====
+  // 元数据 vault/files.json；文件 vault/files/<id>/<name>；文件夹占位 vault/folders/<分类>/<文件夹>/1
   async loadVault() {
     const file = await this.getFile(CONFIG.vaultFile);
-    if (!file || !file.text) return { items: [] };
+    if (!file || !file.text) return { categories: [], items: [] };
     try {
       const parsed = JSON.parse(file.text);
-      return { items: Array.isArray(parsed && parsed.items) ? parsed.items : [] };
-    } catch { return { items: [] }; }
+      return {
+        categories: Array.isArray(parsed && parsed.categories) ? parsed.categories : [],
+        items: Array.isArray(parsed && parsed.items) ? parsed.items : []
+      };
+    } catch { return { categories: [], items: [] }; }
   }
 
   async saveVault(vault) {
-    const items = Array.isArray(vault && vault.items) ? vault.items : [];
-    const content = utf8ToBase64(JSON.stringify({ items }, null, 2));
-    await this.putFileSafe(CONFIG.vaultFile, content, `files: update (${items.length})`);
+    const payload = {
+      categories: Array.isArray(vault && vault.categories) ? vault.categories : [],
+      items: Array.isArray(vault && vault.items) ? vault.items : []
+    };
+    const content = utf8ToBase64(JSON.stringify(payload, null, 2));
+    await this.putFileSafe(CONFIG.vaultFile, content, `vault: update (${payload.items.length})`);
   }
 
   async uploadVaultFile(id, file, safeName) {
     const path = `${CONFIG.vaultDir}/${id}/${safeName}`;
-    await this.putFileSafe(path, await fileToBase64(file), `files: ${safeName}`);
+    await this.putFileSafe(path, await fileToBase64(file), `vault: ${safeName}`);
+    return path;
+  }
+
+  // Git 不能提交空目录：新建文件夹时写入一个名为 1 的空白文件占位
+  async createVaultFolder(categoryId, folderId) {
+    const path = `${CONFIG.vaultFoldersDir}/${categoryId}/${folderId}/1`;
+    await this.putFileSafe(path, '', `vault: folder ${categoryId}/${folderId}`);
     return path;
   }
 
