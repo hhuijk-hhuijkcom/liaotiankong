@@ -1,10 +1,10 @@
-import { CONFIG } from './config.js?v=20261205c';
-import { GitHubAPI } from './api.js?v=20261205c';
-import { Session } from './store.js?v=20261205c';
+import { CONFIG } from './config.js?v=20261205d';
+import { GitHubAPI } from './api.js?v=20261205d';
+import { Session } from './store.js?v=20261205d';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205c';
+} from './chat.js?v=20261205d';
 
 const $ = (s) => document.querySelector(s);
 
@@ -414,33 +414,7 @@ function bindComposer() {
   });
 }
 
-async function runCleanup() {
-  if (!api || !me) return;
-  if (!window.confirm('将扫描所有消息，删除未被任何消息引用的聊天附件（孤儿文件）。此操作会真实删除仓库文件，确定继续？')) return;
-  const btn = $('#cleanupBtn');
-  if (btn) btn.disabled = true;
-  showToast('正在清理，请稍候…', 'info');
-  try {
-    const res = await api.cleanupOrphanMedia();
-    if (res.orphans === 0) {
-      showToast(`没有需要清理的孤儿附件（共扫描 ${res.scanned} 个文件）`, 'success');
-    } else if (res.failed && res.failed.length) {
-      showToast(`清理完成：扫描 ${res.scanned}，删除 ${res.deleted}/${res.orphans}，${res.failed.length} 个失败`, 'error');
-    } else {
-      showToast(`清理完成：扫描 ${res.scanned} 个附件，删除 ${res.deleted} 个孤儿文件`, 'success');
-    }
-    lastSerialized = null;
-    await loadMessages(true);
-  } catch (err) {
-    showToast('清理失败：' + err.message, 'error');
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
 function bindApp() {
-  const cleanupBtn = $('#cleanupBtn');
-  if (cleanupBtn) cleanupBtn.addEventListener('click', runCleanup);
   $('#refreshBtn').addEventListener('click', () => loadMessages(true));
   $('#logoutBtn').addEventListener('click', logout);
   $('#themeBtn').addEventListener('click', () => {

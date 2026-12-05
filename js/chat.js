@@ -110,19 +110,3 @@ export function normalizeUser(u) {
     createdAt: u.createdAt || ''
   };
 }
-
-export function collectReferencedPaths(messages) {
-  const set = new Set();
-  for (const m of messages || []) {
-    if (!m || !Array.isArray(m.attachments)) continue;
-    for (const a of m.attachments) {
-      if (a && a.path) set.add(String(a.path));
-    }
-  }
-  return set;
-}
-
-export function findOrphans(mediaFiles, referencedPaths) {
-  const refs = referencedPaths instanceof Set ? referencedPaths : new Set(referencedPaths || []);
-  return (mediaFiles || []).filter((f) => f && f.path && !refs.has(f.path));
-}
