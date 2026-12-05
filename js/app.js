@@ -1,16 +1,21 @@
-import { CONFIG } from './config.js?v=20261205k';
-import { GitHubAPI } from './api.js?v=20261205k';
-import { Session } from './store.js?v=20261205k';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205k';
+import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205m';
+import { GitHubAPI, fileToBase64 } from './api.js?v=20261205m';
+import { Session } from './store.js?v=20261205m';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205m';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205k';
+} from './chat.js?v=20261205m';
 
 const $ = (s) => document.querySelector(s);
 
+const room = findRoom(Session.getActiveRoom()) || defaultRoom();
+Session.setActiveRoom(room.id);
+
 let api = null;
 let me = null;
+let usersMap = new Map();
+let usersLoaded = false;
 let authMode = 'login';
 let pendingFiles = [];
 let pollTimer = null;
@@ -72,7 +77,7 @@ async function onAuthSubmit(e) {
   if (authMode === 'register' && password !== $('#password2').value) { showAuthError('两次输入的密码不一致'); return; }
   setAuthLoading(true);
   try {
-    const client = new GitHubAPI(token, CONFIG.owner, CONFIG.repo, CONFIG.branch);
+    const client = new GitHubAPI(token, CONFIG.owner, room.repo, CONFIG.branch);
     await client.getUser();
     if (authMode === 'register') {
       await client.register(username, password);
@@ -82,7 +87,7 @@ async function onAuthSubmit(e) {
     api = client;
     me = { username: rec.username };
     const remember = $('#remember') ? $('#remember').checked : true;
-    Session.set(token, me.username, remember);
+    Session.set(room.id, token, me.username, remember);
     enterApp();
   } catch (err) {
     showAuthError(err.message || '出错了，请重试');
@@ -92,52 +97,70 @@ async function onAuthSubmit(e) {
 }
 
 async function resumeSession() {
-  const token = Session.getToken();
-  const username = Session.getUsername();
+  const token = Session.getToken(room.id);
+  const username = Session.getUsername(room.id);
   if (!token || !username) return false;
   try {
-    const client = new GitHubAPI(token, CONFIG.owner, CONFIG.repo, CONFIG.branch);
+    const client = new GitHubAPI(token, CONFIG.owner, room.repo, CONFIG.branch);
     await client.getUser();
     const users = await client.loadUsers();
     const rec = users.find((u) => u.username.toLowerCase() === username.toLowerCase());
     if (!rec) {
-      Session.clear();
+      Session.clear(room.id);
       return false;
     }
     api = client;
     me = { username: rec.username };
+    usersMap = new Map(users.map((u) => [u.username.toLowerCase(), u]));
+    usersLoaded = true;
     enterApp();
     return true;
   } catch (err) {
     if (err && (err.status === 401 || err.status === 403)) {
-      Session.clear();
+      Session.clear(room.id);
       showToast('登录已失效，请重新登录', 'error');
     }
     return false;
   }
 }
 
-function enterApp() {
+async function enterApp() {
   $('#authScreen').classList.add('is-hidden');
   $('#app').classList.remove('is-hidden');
   $('#currentUser').textContent = '@' + me.username;
+  if (!usersLoaded) await loadUsersMap();
+  paintTopAvatar();
   loadMessages(true);
   startPolling();
 }
 
 function logout() {
   stopPolling();
-  Session.clear();
+  Session.clear(room.id);
   api = null;
   me = null;
+  usersMap = new Map();
+  usersLoaded = false;
   lastSerialized = null;
   serverMessages = [];
   pendingMessages.forEach(cleanupMsgUrls);
   pendingMessages = [];
+  mediaCache.forEach((url) => { try { URL.revokeObjectURL(url); } catch {} });
   mediaCache.clear();
   $('#app').classList.add('is-hidden');
   $('#authScreen').classList.remove('is-hidden');
   switchTab('login');
+}
+
+async function loadUsersMap() {
+  if (!api) return;
+  try {
+    const users = await api.loadUsers();
+    usersMap = new Map(users.map((u) => [u.username.toLowerCase(), u]));
+    usersLoaded = true;
+  } catch {
+    usersLoaded = false;
+  }
 }
 
 function setConn(state) {
@@ -194,6 +217,42 @@ function colorFor(name) {
 
 function initial(name) { return (String(name || '?').trim().charAt(0) || '?').toUpperCase(); }
 
+function avatarPathOf(username) {
+  const rec = usersMap.get(String(username || '').toLowerCase());
+  return rec && rec.avatar ? rec.avatar : '';
+}
+
+async function paintAvatar(el, username) {
+  if (!el) return;
+  el.classList.remove('has-photo');
+  el.innerHTML = '';
+  el.style.background = colorFor(username);
+  el.textContent = initial(username);
+  const path = avatarPathOf(username);
+  if (!path) return;
+  try {
+    const url = await loadMedia(path);
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = '';
+    img.decoding = 'async';
+    el.appendChild(img);
+    el.classList.add('has-photo');
+  } catch {}
+}
+
+function paintTopAvatar() {
+  paintAvatar($('#topAvatar'), me ? me.username : '');
+}
+
+function avatarHtml(username) {
+  const path = avatarPathOf(username);
+  if (path) {
+    return `<div class="avatar" style="background:${colorFor(username)}" data-avatar-path="${escapeHtml(path)}">${escapeHtml(initial(username))}</div>`;
+  }
+  return `<div class="avatar" style="background:${colorFor(username)}">${escapeHtml(initial(username))}</div>`;
+}
+
 function renderMessage(m) {
   const isMe = me && m.author === me.username;
   const atts = Array.isArray(m.attachments) ? m.attachments : [];
@@ -242,7 +301,7 @@ function renderMessage(m) {
   }
   const replyBtn = m._pending ? '' : `<button type="button" class="reply-action" data-reply-id="${escapeHtml(m.id)}" title="引用回复">引用</button>`;
   return `<div class="msg ${isMe ? 'me' : ''}${m._failed ? ' msg-failed' : ''}" data-id="${escapeHtml(m.id)}">
-    <div class="avatar" style="background:${colorFor(m.author)}">${escapeHtml(initial(m.author))}</div>
+    ${avatarHtml(m.author)}
     <div class="msg-body">
       <div class="msg-meta"><span class="msg-author">${isMe ? '我' : escapeHtml(m.author || '未知')}</span><span>${formatTime(m.time)}</span>${replyBtn}</div>
       ${textHtml}
@@ -267,6 +326,7 @@ function renderMessages(msgs, scrollBottom) {
   }
   html += '</div>';
   box.innerHTML = html;
+  hydrateAvatars(box);
   hydrateMedia(box);
   if (scrollBottom || nearBottom) {
     requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
@@ -305,6 +365,21 @@ async function loadMedia(path) {
   if (old && old !== url) { try { URL.revokeObjectURL(old); } catch {} }
   mediaCache.set(path, url);
   return url;
+}
+
+function hydrateAvatars(box) {
+  box.querySelectorAll('[data-avatar-path]:not([data-hydrated])').forEach((el) => {
+    el.setAttribute('data-hydrated', '1');
+    const path = el.getAttribute('data-avatar-path');
+    loadMedia(path).then((url) => {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = '';
+      img.decoding = 'async';
+      img.addEventListener('load', () => el.classList.add('has-photo'));
+      el.appendChild(img);
+    }).catch(() => {});
+  });
 }
 
 function hydrateMedia(box) {
@@ -740,6 +815,188 @@ function bindSettings() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSettings(); });
 }
 
+/* ===== 个人资料 / 头像 ===== */
+function openProfile() {
+  if (!me) return;
+  const nameEl = $('#profileName');
+  if (nameEl) nameEl.textContent = '@' + me.username;
+  const roomEl = $('#profileRoom');
+  if (roomEl) roomEl.textContent = `${room.name} · ${CONFIG.owner}/${room.repo}`;
+  paintAvatar($('#profileAvatar'), me.username);
+  const rm = $('#avatarRemoveBtn');
+  if (rm) rm.disabled = !avatarPathOf(me.username);
+  const m = $('#profileModal');
+  if (m) m.classList.remove('is-hidden');
+}
+
+function closeProfile() {
+  const m = $('#profileModal');
+  if (m) m.classList.add('is-hidden');
+}
+
+async function makeAvatarBlob(file) {
+  const size = CONFIG.avatarSize || 256;
+  try {
+    if (typeof createImageBitmap !== 'function') throw new Error('unsupported');
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const scale = Math.max(size / bitmap.width, size / bitmap.height);
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bitmap, Math.round((size - w) / 2), Math.round((size - h) / 2), w, h);
+    if (typeof bitmap.close === 'function') bitmap.close();
+    const blob = await new Promise((resolve) => { canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9); });
+    if (blob) return { blob, ext: 'jpg' };
+  } catch {}
+  const mime = String(file.type || '').toLowerCase();
+  const ext = mime === 'image/png' ? 'png' : mime === 'image/gif' ? 'gif' : mime === 'image/webp' ? 'webp' : 'jpg';
+  return { blob: file, ext };
+}
+
+async function changeAvatar(file) {
+  if (!me || !api) return;
+  if (!file || !String(file.type || '').startsWith('image/')) {
+    showToast('请选择图片文件', 'error');
+    return;
+  }
+  if (file.size > CONFIG.maxAvatarSize) {
+    showToast(`图片不能超过 ${formatBytes(CONFIG.maxAvatarSize)}`, 'error');
+    return;
+  }
+  const btn = $('#avatarPickBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '上传中…'; }
+  try {
+    const { blob, ext } = await makeAvatarBlob(file);
+    const oldPath = avatarPathOf(me.username);
+    const path = await api.uploadAvatar(`${safeFileName(me.username)}.${ext}`, blob);
+    await api.updateUser(me.username, { avatar: path });
+    if (oldPath && oldPath !== path) await api.removeFile(oldPath);
+    usersLoaded = false;
+    await loadUsersMap();
+    paintAvatar($('#profileAvatar'), me.username);
+    paintTopAvatar();
+    lastSerialized = null;
+    renderAll(false);
+    const rm = $('#avatarRemoveBtn');
+    if (rm) rm.disabled = false;
+    showToast('头像已更新', 'success');
+  } catch (err) {
+    showToast('头像上传失败：' + (err.message || '未知错误'), 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '更换头像'; }
+  }
+}
+
+async function removeAvatar() {
+  if (!me || !api) return;
+  const oldPath = avatarPathOf(me.username);
+  if (!oldPath) { showToast('当前还没有头像', 'info'); return; }
+  try {
+    await api.updateUser(me.username, { avatar: '' });
+    await api.removeFile(oldPath);
+    usersLoaded = false;
+    await loadUsersMap();
+    paintAvatar($('#profileAvatar'), me.username);
+    paintTopAvatar();
+    lastSerialized = null;
+    renderAll(false);
+    const rm = $('#avatarRemoveBtn');
+    if (rm) rm.disabled = true;
+    showToast('已移除头像', 'success');
+  } catch (err) {
+    showToast('移除失败：' + (err.message || '未知错误'), 'error');
+  }
+}
+
+function bindProfile() {
+  const open = $('#profileBtn');
+  if (open) open.addEventListener('click', openProfile);
+  const close = $('#profileClose');
+  if (close) close.addEventListener('click', closeProfile);
+  const modal = $('#profileModal');
+  if (modal) modal.addEventListener('click', (e) => { if (e.target.id === 'profileModal') closeProfile(); });
+  const pick = $('#avatarPickBtn');
+  const input = $('#avatarInput');
+  if (pick && input) pick.addEventListener('click', () => input.click());
+  if (input) input.addEventListener('change', (e) => {
+    const file = (e.target.files && e.target.files[0]) || null;
+    e.target.value = '';
+    if (file) changeAvatar(file);
+  });
+  const rm = $('#avatarRemoveBtn');
+  if (rm) rm.addEventListener('click', removeAvatar);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeProfile(); });
+}
+
+/* ===== 聊天室切换（两个聊天室完全独立，切换即重载当前房间会话） ===== */
+function switchRoom(id) {
+  const target = findRoom(id);
+  if (!target || target.id === room.id) return;
+  stopPolling();
+  Session.setActiveRoom(target.id);
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('room', target.id);
+    location.replace(url.toString());
+  } catch {
+    location.reload();
+  }
+}
+
+function buildRoomPicker() {
+  const box = $('#authRoomPicker');
+  if (!box) return;
+  box.innerHTML = '';
+  for (const r of CONFIG.rooms) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'room-pick' + (r.id === room.id ? ' is-active' : '');
+    b.innerHTML = `<span class="room-pick-name">${escapeHtml(r.name)}</span><span class="room-pick-repo">${escapeHtml(r.repo)}</span>`;
+    b.addEventListener('click', () => switchRoom(r.id));
+    box.appendChild(b);
+  }
+}
+
+function toggleRoomMenu(force) {
+  const menu = $('#roomMenu');
+  const btn = $('#roomBtn');
+  if (!menu) return;
+  const show = force === undefined ? menu.classList.contains('is-hidden') : !!force;
+  menu.classList.toggle('is-hidden', !show);
+  if (btn) btn.setAttribute('aria-expanded', show ? 'true' : 'false');
+}
+
+function buildRoomMenu() {
+  const menu = $('#roomMenu');
+  if (!menu) return;
+  menu.innerHTML = '';
+  for (const r of CONFIG.rooms) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'room-item' + (r.id === room.id ? ' is-active' : '');
+    item.innerHTML = `<span class="room-item-name">${escapeHtml(r.name)}</span><small>${escapeHtml(CONFIG.owner)}/${escapeHtml(r.repo)}</small>`;
+    item.addEventListener('click', () => { toggleRoomMenu(false); switchRoom(r.id); });
+    menu.appendChild(item);
+  }
+}
+
+function bindRooms() {
+  buildRoomPicker();
+  buildRoomMenu();
+  const btn = $('#roomBtn');
+  if (btn) btn.addEventListener('click', (e) => { e.stopPropagation(); toggleRoomMenu(); });
+  const menu = $('#roomMenu');
+  if (menu) menu.addEventListener('click', (e) => e.stopPropagation());
+  document.addEventListener('click', () => toggleRoomMenu(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleRoomMenu(false); });
+}
+
 function bindApp() {
   $('#messages').addEventListener('click', (e) => {
     const rb = e.target.closest && e.target.closest('.retry-btn');
@@ -766,13 +1023,22 @@ function bindApp() {
 
 async function init() {
   initTheme();
+  document.title = `OpenChat · ${room.name}`;
+  const roomLabel = $('#roomLabel');
+  if (roomLabel) roomLabel.textContent = room.name;
+  const authRepo = $('#authRepo');
+  if (authRepo) authRepo.textContent = `${CONFIG.owner}/${room.repo}`;
+  const tokenInput = $('#token');
+  if (tokenInput) tokenInput.placeholder = `访问 ${room.repo} 的令牌`;
   bindAuth();
+  bindRooms();
+  bindProfile();
   bindApp();
   bindComposer();
   bindEmoji();
   bindDnd();
   bindSettings();
-  const u = Session.getUsername();
+  const u = Session.getUsername(room.id);
   if (u) $('#username').value = u;
   const resumed = await resumeSession();
   if (!resumed) $('#authScreen').classList.remove('is-hidden');

@@ -107,6 +107,7 @@ export function normalizeUser(u) {
     username,
     passwordHash: String(u.passwordHash || ''),
     token: String(u.token || ''),
+    avatar: String(u.avatar || ''),
     createdAt: u.createdAt || ''
   };
 }

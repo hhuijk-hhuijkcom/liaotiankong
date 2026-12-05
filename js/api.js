@@ -1,5 +1,5 @@
-import { CONFIG } from './config.js?v=20261205k';
-import { hashPassword, normalizeUser } from './chat.js?v=20261205k';
+import { CONFIG, defaultRoom } from './config.js?v=20261205m';
+import { hashPassword, normalizeUser } from './chat.js?v=20261205m';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -21,7 +21,7 @@ function base64ToBytes(b64) {
 export function utf8ToBase64(str) { return bytesToBase64(new TextEncoder().encode(str)); }
 export function base64ToUtf8(b64) { return new TextDecoder().decode(base64ToBytes(b64)); }
 
-async function fileToBase64(file) {
+export async function fileToBase64(file) {
   const buf = new Uint8Array(await file.arrayBuffer());
   return bytesToBase64(buf);
 }
@@ -32,7 +32,7 @@ export class GitHubAPI {
   constructor(token, owner, repo, branch) {
     this.token = token;
     this.owner = owner || CONFIG.owner;
-    this.repo = repo || CONFIG.repo;
+    this.repo = repo || defaultRoom().repo;
     this.branch = branch || CONFIG.branch;
   }
 
@@ -191,6 +191,15 @@ export class GitHubAPI {
     await this.putFileSafe(CONFIG.usersFile, content, `accounts: update (${users.length})`);
   }
 
+  async updateUser(username, patch) {
+    const users = await this.loadUsers();
+    const rec = users.find((u) => u.username.toLowerCase() === String(username).toLowerCase());
+    if (!rec) throw new Error('用户不存在');
+    Object.assign(rec, patch || {});
+    await this.saveUsers(users);
+    return rec;
+  }
+
   async register(username, password) {
     const users = await this.loadUsers();
     if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
@@ -268,5 +277,19 @@ export class GitHubAPI {
     const b64 = await fileToBase64(file);
     await this.putFileSafe(path, b64, `media: ${safeName}`);
     return { path };
+  }
+
+  async uploadAvatar(fileName, blob) {
+    const path = `${CONFIG.avatarsDir}/${fileName}`;
+    await this.putFileSafe(path, await fileToBase64(blob), `avatar: ${fileName}`);
+    return path;
+  }
+
+  async removeFile(path) {
+    if (!path) return;
+    try {
+      const file = await this.getFile(path);
+      if (file) await this.deleteFile(path, `remove: ${path.split('/').pop()}`, file.sha);
+    } catch {}
   }
 }

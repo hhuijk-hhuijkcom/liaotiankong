@@ -80,6 +80,9 @@ test('normalizeUser 过滤非法记录', () => {
   const u = normalizeUser({ username: ' alice ', passwordHash: 'h', token: 't' });
   assert.equal(u.username, 'alice');
   assert.equal(u.passwordHash, 'h');
+  assert.equal(u.avatar, '');
+  const withAvatar = normalizeUser({ username: 'bob', avatar: 'chat/avatars/bob.jpg' });
+  assert.equal(withAvatar.avatar, 'chat/avatars/bob.jpg');
 });
 
 test('formatDayLabel 今天', () => {

@@ -1,41 +1,65 @@
-const TOKEN_KEY = 'openchat_token';
-const USER_KEY = 'openchat_user';
-const REMEMBER_KEY = 'openchat_remember';
+const TOKEN_PREFIX = 'openchat_token::';
+const USER_PREFIX = 'openchat_user::';
+const REMEMBER_PREFIX = 'openchat_remember::';
+const ROOM_KEY = 'openchat_active_room';
 const THEME_KEY = 'openchat_theme';
 
+function roomKey(prefix, room) {
+  return `${prefix}${room || ''}`;
+}
+
+function roomFromUrl() {
+  try {
+    return new URL(location.href).searchParams.get('room') || '';
+  } catch {
+    return '';
+  }
+}
+
 export const Session = {
-  getToken() {
+  getActiveRoom() {
+    const fromUrl = roomFromUrl();
+    if (fromUrl) return fromUrl;
+    try { return localStorage.getItem(ROOM_KEY) || ''; } catch { return ''; }
+  },
+  setActiveRoom(id) {
+    try { localStorage.setItem(ROOM_KEY, String(id || '')); } catch {}
+  },
+  getToken(room) {
     try {
-      const persistent = localStorage.getItem(TOKEN_KEY);
+      const key = roomKey(TOKEN_PREFIX, room);
+      const persistent = localStorage.getItem(key);
       if (persistent) return persistent;
-      return sessionStorage.getItem(TOKEN_KEY);
+      return sessionStorage.getItem(key);
     } catch { return null; }
   },
-  getUsername() {
-    try { return localStorage.getItem(USER_KEY); } catch { return null; }
+  getUsername(room) {
+    try { return localStorage.getItem(roomKey(USER_PREFIX, room)); } catch { return null; }
   },
-  isRemembered() {
-    try { return localStorage.getItem(REMEMBER_KEY) === '1'; } catch { return false; }
+  isRemembered(room) {
+    try { return localStorage.getItem(roomKey(REMEMBER_PREFIX, room)) === '1'; } catch { return false; }
   },
-  set(token, username, remember = true) {
+  // 每个聊天室单独保存令牌与用户名，切房间不会串号
+  set(room, token, username, remember = true) {
     try {
+      const key = roomKey(TOKEN_PREFIX, room);
       if (remember) {
-        localStorage.setItem(TOKEN_KEY, token);
-        localStorage.setItem(REMEMBER_KEY, '1');
-        sessionStorage.removeItem(TOKEN_KEY);
+        localStorage.setItem(key, token);
+        localStorage.setItem(roomKey(REMEMBER_PREFIX, room), '1');
+        sessionStorage.removeItem(key);
       } else {
-        sessionStorage.setItem(TOKEN_KEY, token);
-        localStorage.removeItem(TOKEN_KEY);
-        localStorage.setItem(REMEMBER_KEY, '0');
+        sessionStorage.setItem(key, token);
+        localStorage.removeItem(key);
+        localStorage.setItem(roomKey(REMEMBER_PREFIX, room), '0');
       }
-      if (username) localStorage.setItem(USER_KEY, username);
+      if (username) localStorage.setItem(roomKey(USER_PREFIX, room), username);
     } catch {}
   },
-  clear() {
-    try { sessionStorage.removeItem(TOKEN_KEY); } catch {}
-    try { localStorage.removeItem(TOKEN_KEY); } catch {}
-    try { localStorage.removeItem(USER_KEY); } catch {}
-    try { localStorage.removeItem(REMEMBER_KEY); } catch {}
+  clear(room) {
+    try { sessionStorage.removeItem(roomKey(TOKEN_PREFIX, room)); } catch {}
+    try { localStorage.removeItem(roomKey(TOKEN_PREFIX, room)); } catch {}
+    try { localStorage.removeItem(roomKey(USER_PREFIX, room)); } catch {}
+    try { localStorage.removeItem(roomKey(REMEMBER_PREFIX, room)); } catch {}
   },
   getTheme() {
     try { return localStorage.getItem(THEME_KEY); } catch { return null; }

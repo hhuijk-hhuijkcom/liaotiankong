@@ -106,6 +106,20 @@ button { font-family: inherit; cursor: pointer; }
   margin: 0 auto;
 }
 .auth-panel { flex-direction: column; }
+.room-picker {
+  width: 100%; max-width: 400px; display: flex; gap: 8px;
+  margin: 0 auto 12px;
+}
+.room-pick {
+  flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 9px 12px; border-radius: 12px; border: 1px solid var(--border);
+  background: var(--bg-elev); color: var(--text-soft); font-family: inherit;
+  font-size: 14px; font-weight: 600; cursor: pointer; text-align: left;
+  transition: border-color .15s, background .15s, color .15s;
+}
+.room-pick-repo { font-size: 11px; color: var(--text-mute); font-weight: 500; }
+.room-pick:hover { border-color: var(--brand); }
+.room-pick.is-active { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-strong); }
 .tab {
   flex: 1; border: none; background: transparent; color: var(--text-soft);
   padding: 9px 12px; border-radius: 9px; font-size: 14.5px; font-weight: 600;
@@ -165,13 +179,41 @@ button { font-family: inherit; cursor: pointer; }
 }
 .topbar-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .brand-name { font-weight: 800; font-size: 17px; letter-spacing: -.3px; }
-.room-tag { font-size: 13px; color: var(--text-mute); background: var(--bg-sunken); padding: 2px 9px; border-radius: 20px; }
+.room-switch { position: relative; }
+.room-tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-family: inherit; font-size: 13px; font-weight: 600;
+  color: var(--text-soft); background: var(--bg-sunken);
+  padding: 4px 10px; border-radius: 20px; border: 1px solid transparent;
+  cursor: pointer; transition: border-color .15s, color .15s;
+}
+.room-tag:hover { border-color: var(--brand); color: var(--brand-strong); }
+.room-tag .caret { font-size: 10px; opacity: .7; }
+.room-menu {
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 40;
+  min-width: 210px; background: var(--bg-elev); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: var(--shadow-md); padding: 6px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.room-item {
+  display: flex; flex-direction: column; gap: 2px; align-items: flex-start;
+  border: none; background: transparent; color: var(--text); text-align: left;
+  padding: 8px 10px; border-radius: 8px; font-family: inherit; font-size: 13.5px; cursor: pointer;
+}
+.room-item small { font-size: 11px; color: var(--text-mute); }
+.room-item:hover { background: var(--bg-sunken); }
+.room-item.is-active { background: var(--brand-soft); color: var(--brand-strong); }
+.room-item.is-active small { color: var(--brand-strong); opacity: .8; }
 .topbar-actions { display: flex; align-items: center; gap: 6px; }
 .user-chip {
-  font-size: 13px; font-weight: 600; color: var(--text-soft);
-  background: var(--brand-soft); padding: 5px 12px; border-radius: 20px;
-  max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 7px;
+  font-family: inherit; font-size: 13px; font-weight: 600; color: var(--text-soft);
+  background: var(--brand-soft); border: 1px solid transparent;
+  padding: 4px 11px 4px 5px; border-radius: 20px; cursor: pointer;
+  max-width: 200px; min-width: 0;
 }
+.user-chip:hover { border-color: var(--brand); }
+.user-chip #currentUser { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conn-status { font-size: 11px; color: var(--ok); margin-right: 2px; transition: color .2s; }
 .conn-status.offline { color: var(--danger); }
 .conn-status.loading { color: #f5a623; }
@@ -208,8 +250,15 @@ button { font-family: inherit; cursor: pointer; }
   width: 34px; height: 34px; border-radius: 50%; flex: none;
   display: flex; align-items: center; justify-content: center;
   font-size: 14px; font-weight: 700; color: #fff; user-select: none;
-  background: var(--brand);
+  background: var(--brand); position: relative; overflow: hidden;
 }
+.avatar img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; display: block;
+}
+.avatar.has-photo { color: transparent; }
+.avatar-xs { width: 26px; height: 26px; font-size: 12px; }
+.avatar-lg { width: 76px; height: 76px; font-size: 28px; box-shadow: var(--shadow-sm); }
 .msg-body { min-width: 0; }
 .msg-meta { display: flex; align-items: center; gap: 8px; margin: 0 4px 4px; font-size: 12px; color: var(--text-mute); }
 .msg.me .msg-meta { justify-content: flex-end; }
@@ -397,7 +446,7 @@ button { font-family: inherit; cursor: pointer; }
   .msg { max-width: 92%; }
 }
 @media (max-width: 480px) {
-  .room-tag { display: none; }
+  .room-tag { padding: 3px 8px; font-size: 12px; }
   .user-chip { max-width: 110px; }
   .messages { padding: 14px 10px 6px; }
   .composer { padding: 8px 10px 12px; }
@@ -437,6 +486,17 @@ button { font-family: inherit; cursor: pointer; }
   padding: 8px 14px; border-radius: 10px; font-size: 13.5px; font-weight: 600; cursor: pointer;
 }
 .ghost-btn:hover { border-color: var(--brand); color: var(--brand-strong); }
+.ghost-btn:disabled { opacity: .5; cursor: default; border-color: var(--border-strong); color: var(--text-soft); }
+
+/* 个人资料 / 头像 */
+.profile-body { padding: 18px; }
+.profile-head { display: flex; align-items: center; gap: 16px; }
+.profile-meta { min-width: 0; }
+.profile-name { font-size: 16px; font-weight: 700; }
+.profile-room { font-size: 12.5px; color: var(--text-mute); margin-top: 3px; }
+.profile-actions { display: flex; gap: 10px; margin: 18px 0 12px; flex-wrap: wrap; }
+.profile-actions .primary-btn { width: auto; margin: 0; padding: 9px 20px; }
+.profile-hint { font-size: 12.5px; color: var(--text-mute); line-height: 1.6; margin: 0; }
 .settings-foot { display: flex; justify-content: space-between; gap: 12px; padding: 14px 18px; border-top: 1px solid var(--border); }
 .settings-foot .primary-btn { width: auto; margin: 0; padding: 9px 22px; }
 
@@ -455,7 +515,7 @@ button { font-family: inherit; cursor: pointer; }
   .topbar { height: 54px; padding: 0 10px; }
   .topbar-brand { gap: 8px; }
   .brand-name { font-size: 15px; }
-  .room-tag { display: none; }
+  .room-tag { padding: 3px 8px; font-size: 12px; }
   .conn-status { display: none; }
   .topbar-actions { gap: 4px; min-width: 0; }
   .icon-btn { width: 34px; height: 34px; }
