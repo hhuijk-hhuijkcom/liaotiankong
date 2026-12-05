@@ -1,7 +1,6 @@
 const KEY = 'openchat_settings';
 
 export const DEFAULT_SETTINGS = {
-  downloadThreads: 3,
   autoLoadMedia: true,
   cacheEnabled: true,
   pollInterval: 5,
@@ -17,7 +16,6 @@ function clampInt(v, min, max, dflt) {
 export function normalizeSettings(o) {
   const src = o || {};
   return {
-    downloadThreads: clampInt(src.downloadThreads, 1, 10, DEFAULT_SETTINGS.downloadThreads),
     autoLoadMedia: src.autoLoadMedia !== false,
     cacheEnabled: src.cacheEnabled !== false,
     pollInterval: clampInt(src.pollInterval, 2, 60, DEFAULT_SETTINGS.pollInterval),

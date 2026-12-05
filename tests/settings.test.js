@@ -8,19 +8,21 @@ test('normalizeSettings 空对象返回默认值', () => {
 });
 
 test('normalizeSettings 对数值做范围钳制', () => {
-  const s = normalizeSettings({ downloadThreads: 99, pollInterval: 1, recentDays: 999 });
-  assert.equal(s.downloadThreads, 10);
+  const s = normalizeSettings({ pollInterval: 1, recentDays: 999 });
   assert.equal(s.pollInterval, 2);
   assert.equal(s.recentDays, 90);
-  const s2 = normalizeSettings({ downloadThreads: 0, pollInterval: 0, recentDays: 0 });
-  assert.equal(s2.downloadThreads, 1);
+  const s2 = normalizeSettings({ pollInterval: 0, recentDays: 0 });
   assert.equal(s2.pollInterval, 2);
   assert.equal(s2.recentDays, 1);
 });
 
+test('加载线程数固定为 3，设置中不可改动', () => {
+  assert.equal(DEFAULT_SETTINGS.downloadThreads, undefined);
+  assert.equal(normalizeSettings({ downloadThreads: 9 }).downloadThreads, undefined);
+});
+
 test('normalizeSettings 非法数字回落到默认', () => {
-  const s = normalizeSettings({ downloadThreads: 'abc', pollInterval: '', recentDays: undefined });
-  assert.equal(s.downloadThreads, DEFAULT_SETTINGS.downloadThreads);
+  const s = normalizeSettings({ pollInterval: '', recentDays: undefined });
   assert.equal(s.pollInterval, DEFAULT_SETTINGS.pollInterval);
   assert.equal(s.recentDays, DEFAULT_SETTINGS.recentDays);
 });

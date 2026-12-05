@@ -1,12 +1,12 @@
-﻿import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205s';
-import { GitHubAPI, fileToBase64 } from './api.js?v=20261205s';
-import { Session } from './store.js?v=20261205s';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205s';
+﻿import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205t';
+import { GitHubAPI, fileToBase64 } from './api.js?v=20261205t';
+import { Session } from './store.js?v=20261205t';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205t';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261205s';
+} from './chat.js?v=20261205t';
 
 const $ = (s) => document.querySelector(s);
 
@@ -410,9 +410,11 @@ function renderMessages(msgs, scrollBottom) {
 
 let activeDownloads = 0;
 const downloadQueue = [];
+// 图片/视频固定 3 线程加载，不开放修改
+const DOWNLOAD_THREADS = 3;
 
 function pumpDownloads() {
-  const max = Math.max(1, settings.downloadThreads || 3);
+  const max = DOWNLOAD_THREADS;
   while (activeDownloads < max && downloadQueue.length) {
     const job = downloadQueue.shift();
     activeDownloads += 1;
@@ -834,7 +836,6 @@ function bindComposer() {
 
 function renderSettingsForm() {
   const set = (id, val) => { const el = $(id); if (el) el.value = val; };
-  set('#setThreads', settings.downloadThreads);
   set('#setPoll', settings.pollInterval);
   set('#setDays', settings.recentDays);
   const am = $('#setAutoMedia'); if (am) am.checked = !!settings.autoLoadMedia;
@@ -868,7 +869,6 @@ function bindSettings() {
   const saveBtn = $('#settingsSave');
   if (saveBtn) saveBtn.addEventListener('click', () => {
     applySettings({
-      downloadThreads: $('#setThreads').value,
       pollInterval: $('#setPoll').value,
       recentDays: $('#setDays').value,
       autoLoadMedia: $('#setAutoMedia').checked,
@@ -879,7 +879,6 @@ function bindSettings() {
   });
   const resetBtn = $('#settingsReset');
   if (resetBtn) resetBtn.addEventListener('click', () => {
-    $('#setThreads').value = DEFAULT_SETTINGS.downloadThreads;
     $('#setPoll').value = DEFAULT_SETTINGS.pollInterval;
     $('#setDays').value = DEFAULT_SETTINGS.recentDays;
     $('#setAutoMedia').checked = DEFAULT_SETTINGS.autoLoadMedia;

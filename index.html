@@ -6,7 +6,7 @@
   <title>hhuijk开放 · 聊天室</title>
   <meta name="description" content="加油">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%236366f1'/%3E%3Cpath d='M8 10h16a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H14l-4 4v-4H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=20261205s">
+  <link rel="stylesheet" href="css/style.css?v=20261205t">
 </head>
 <body>
   <section id="authScreen" class="auth-screen">
@@ -148,7 +148,6 @@
     <div class="modal-card">
       <div class="modal-head"><h2>设置</h2><button id="settingsClose" class="modal-close" aria-label="关闭">×</button></div>
       <div class="settings-body">
-        <label class="set-row"><span>下载线程数 <small>（同时加载/下载附件的并发数，1–10）</small></span><input id="setThreads" type="number" min="1" max="10" step="1"></label>
         <label class="set-row"><span>消息刷新间隔（秒，2–60）</span><input id="setPoll" type="number" min="2" max="60" step="1"></label>
         <label class="set-row"><span>最近加载天数（1–90）</span><input id="setDays" type="number" min="1" max="90" step="1"></label>
         <label class="set-switch"><input id="setAutoMedia" type="checkbox"><span>自动加载图片 / 视频</span></label>
@@ -222,6 +221,6 @@
 
   <div id="toast" class="toast is-hidden" role="status"></div>
 
-  <script type="module" src="js/app.js?v=20261205s"></script>
+  <script type="module" src="js/app.js?v=20261205t"></script>
 </body>
 </html>
