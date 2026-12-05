@@ -1,5 +1,5 @@
-import { CONFIG } from './config.js?v=20261205b';
-import { hashPassword, normalizeUser } from './chat.js?v=20261205b';
+import { CONFIG } from './config.js?v=20261205c';
+import { hashPassword, normalizeUser, collectReferencedPaths, findOrphans } from './chat.js?v=20261205c';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -264,5 +264,55 @@ export class GitHubAPI {
     const b64 = await fileToBase64(file);
     await this.putFileSafe(path, b64, `media: ${safeName}`);
     return { path };
+  }
+
+  async walkDir(root) {
+    const out = [];
+    const stack = [root];
+    while (stack.length) {
+      const dir = stack.pop();
+      let items = [];
+      try { items = await this.listDir(dir); } catch { items = []; }
+      for (const it of items) {
+        if (!it || !it.path) continue;
+        if (it.type === 'dir') stack.push(it.path);
+        else if (it.type === 'file') out.push(it);
+      }
+    }
+    return out;
+  }
+
+  async listAllMessages() {
+    const files = await this.listDir(CONFIG.messagesDir);
+    const all = [];
+    for (const f of files) {
+      if (!f || f.type !== 'file' || !f.name.endsWith('.json')) continue;
+      const text = await this.getRawText(f.path);
+      if (!text) continue;
+      try {
+        const arr = JSON.parse(text);
+        if (Array.isArray(arr)) all.push(...arr);
+      } catch {}
+    }
+    return all;
+  }
+
+  async cleanupOrphanMedia(onProgress) {
+    const messages = await this.listAllMessages();
+    const referenced = collectReferencedPaths(messages);
+    const files = await this.walkDir(CONFIG.mediaDir);
+    const orphans = findOrphans(files, referenced);
+    let deleted = 0;
+    const failed = [];
+    for (const f of orphans) {
+      try {
+        await this.deleteFile(f.path, `cleanup: orphan media ${f.name}`, f.sha);
+        deleted += 1;
+        if (typeof onProgress === 'function') onProgress(deleted, orphans.length, f.path);
+      } catch (err) {
+        failed.push({ path: f.path, message: String((err && err.message) || '') });
+      }
+    }
+    return { scanned: files.length, referenced: referenced.size, orphans: orphans.length, deleted, failed };
   }
 }
