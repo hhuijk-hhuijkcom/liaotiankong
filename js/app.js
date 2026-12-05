@@ -1,11 +1,11 @@
-import { CONFIG } from './config.js?v=20261205g';
-import { GitHubAPI } from './api.js?v=20261205g';
-import { Session } from './store.js?v=20261205g';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205g';
+import { CONFIG } from './config.js?v=20261205h';
+import { GitHubAPI } from './api.js?v=20261205h';
+import { Session } from './store.js?v=20261205h';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205h';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205g';
+} from './chat.js?v=20261205h';
 
 const $ = (s) => document.querySelector(s);
 
@@ -21,7 +21,15 @@ const mediaCache = new Map();
 let toastTimer = null;
 let settings = loadSettings();
 
-function applyTheme(t) { document.documentElement.setAttribute('data-theme', t); }
+function applyTheme(t) {
+  document.documentElement.setAttribute('data-theme', t);
+  const icon = document.getElementById('themeIcon');
+  const label = document.getElementById('themeLabel');
+  const btn = document.getElementById('themeBtn');
+  if (icon) icon.textContent = t === 'dark' ? '🌙' : '☀️';
+  if (label) label.textContent = t === 'dark' ? '深色' : '浅色';
+  if (btn) btn.title = t === 'dark' ? '切换到浅色模式' : '切换到深色模式';
+}
 function initTheme() {
   const t = Session.getTheme() || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   applyTheme(t);

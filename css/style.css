@@ -437,3 +437,13 @@ button { font-family: inherit; cursor: pointer; }
 .ghost-btn:hover { border-color: var(--brand); color: var(--brand-strong); }
 .settings-foot { display: flex; justify-content: space-between; gap: 12px; padding: 14px 18px; border-top: 1px solid var(--border); }
 .settings-foot .primary-btn { width: auto; margin: 0; padding: 9px 22px; }
+
+.theme-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 34px; padding: 0 12px; margin-right: 2px;
+  border: 1px solid var(--border-strong); border-radius: 20px;
+  background: var(--bg); color: var(--text); font-size: 13px; font-weight: 600;
+  cursor: pointer; transition: border-color .15s, background .15s, color .15s;
+}
+.theme-pill:hover { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-strong); }
+.theme-pill #themeIcon { font-size: 15px; line-height: 1; }
