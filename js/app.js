@@ -69,7 +69,8 @@ async function onAuthSubmit(e) {
     const rec = await client.login(username, password);
     api = client;
     me = { username: rec.username };
-    Session.set(token, me.username);
+    const remember = $('#remember') ? $('#remember').checked : true;
+    Session.set(token, me.username, remember);
     enterApp();
   } catch (err) {
     showAuthError(err.message || '出错了，请重试');
@@ -87,12 +88,21 @@ async function resumeSession() {
     await client.getUser();
     const users = await client.loadUsers();
     const rec = users.find((u) => u.username.toLowerCase() === username.toLowerCase());
-    if (!rec) return false;
+    if (!rec) {
+      Session.clear();
+      return false;
+    }
     api = client;
     me = { username: rec.username };
     enterApp();
     return true;
-  } catch { return false; }
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 403)) {
+      Session.clear();
+      showToast('登录已失效，请重新登录', 'error');
+    }
+    return false;
+  }
 }
 
 function enterApp() {

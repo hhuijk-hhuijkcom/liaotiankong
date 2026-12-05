@@ -55,12 +55,17 @@
           </div>
         </label>
 
+        <label class="remember-row">
+          <input id="remember" type="checkbox" checked>
+          <span>在此设备保持登录，直到令牌失效或主动退出</span>
+        </label>
+
         <div id="authError" class="auth-error" role="alert"></div>
         <button id="submitBtn" type="submit" class="primary-btn">进入聊天室</button>
         <p class="auth-hint">
           <strong>登录</strong>：用已注册的用户名/密码，配合对该仓库有读写权限的令牌。<br>
           <strong>注册</strong>：将你的「用户名 · 密码（加盐哈希）· 令牌」写入 <code>hhuijk-hhuijkcom/liaotian1</code> 仓库。<br>
-          令牌仅保存在当前浏览器会话，<em>绝不写入网站代码</em>。
+          令牌仅保存在本设备浏览器（勾选「保持登录」则持久保存，直到令牌失效或退出），<em>绝不写入网站代码</em>。
         </p>
       </form>
     </div>
