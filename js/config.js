@@ -10,6 +10,8 @@ export const CONFIG = {
   messagesDir: 'chat/messages',
   mediaDir: 'chat/media',
   avatarsDir: 'chat/avatars',
+  vaultDir: 'chat/files',
+  vaultFile: 'chat/files.json',
   pollInterval: 5000,
   recentDays: 14,
   maxFileSize: 25 * 1024 * 1024,

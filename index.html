@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8">
@@ -6,7 +6,7 @@
   <title>hhuijk开放 · 聊天室</title>
   <meta name="description" content="加油">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%236366f1'/%3E%3Cpath d='M8 10h16a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H14l-4 4v-4H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=20261205o">
+  <link rel="stylesheet" href="css/style.css?v=20261205p">
 </head>
 <body>
   <section id="authScreen" class="auth-screen">
@@ -92,6 +92,9 @@
         <button id="profileBtn" class="user-chip" type="button" title="个人资料 / 更换头像" aria-label="个人资料">
           <span id="topAvatar" class="avatar avatar-xs" aria-hidden="true"></span>
           <span id="currentUser"></span>
+        </button>
+        <button id="vaultBtn" class="icon-btn" title="永久存放" aria-label="永久存放">
+          <svg viewBox="0 0 20 20" width="18" height="18"><path d="M3 6.5h14v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15.5v-9z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M2.5 3.5h15v3h-15z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.5 10.5h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </button>
         <button id="refreshBtn" class="icon-btn" title="刷新消息" aria-label="刷新">
           <svg viewBox="0 0 20 20" width="18" height="18"><path d="M15.5 8A6 6 0 1 0 16 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M16 4v4h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -186,10 +189,37 @@
     </div>
   </div>
 
+  <div id="vaultPage" class="vault-page is-hidden" role="dialog" aria-label="永久存放">
+    <header class="vault-head">
+      <div class="vault-title">
+        <h2>📦 永久存放</h2>
+        <span id="vaultSub" class="vault-sub"></span>
+      </div>
+      <div class="vault-actions">
+        <input id="vaultFileInput" type="file" multiple hidden>
+        <button id="vaultUploadBtn" type="button" class="primary-btn">上传文件</button>
+        <div class="vault-view-switch" role="group" aria-label="展示样式">
+          <button type="button" class="view-btn is-active" data-vault-view="grid" title="网格展示">▦ 网格</button>
+          <button type="button" class="view-btn" data-vault-view="list" title="列表展示">☰ 列表</button>
+        </div>
+        <button id="vaultClose" class="modal-close" aria-label="关闭">×</button>
+      </div>
+    </header>
+    <div class="vault-body">
+      <div id="vaultDrop" class="vault-drop">
+        <span class="vault-drop-icon">📥</span>
+        <p>把文件拖到这里存放，或点击「上传文件」</p>
+        <p class="vault-drop-hint">保存在当前聊天室仓库的 <code id="vaultPath"></code>，所有成员可见；图片/视频可预览，其他文件可下载</p>
+      </div>
+      <div id="vaultList" class="vault-list grid"></div>
+      <div id="vaultEmpty" class="empty-state vault-empty is-hidden">还没有存放任何文件</div>
+    </div>
+  </div>
+
   <div id="dropOverlay" class="drop-overlay is-hidden" aria-hidden="true"><div class="drop-box">松开即可上传文件 📎</div></div>
 
   <div id="toast" class="toast is-hidden" role="status"></div>
 
-  <script type="module" src="js/app.js?v=20261205o"></script>
+  <script type="module" src="js/app.js?v=20261205p"></script>
 </body>
 </html>

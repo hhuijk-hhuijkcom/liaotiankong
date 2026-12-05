@@ -1,11 +1,11 @@
-import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205o';
-import { GitHubAPI, fileToBase64 } from './api.js?v=20261205o';
-import { Session } from './store.js?v=20261205o';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205o';
+﻿import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205p';
+import { GitHubAPI, fileToBase64 } from './api.js?v=20261205p';
+import { Session } from './store.js?v=20261205p';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205p';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205o';
+} from './chat.js?v=20261205p';
 
 const $ = (s) => document.querySelector(s);
 
@@ -136,6 +136,7 @@ async function enterApp() {
 
 function logout() {
   stopPolling();
+  closeVault();
   Session.clear(room.id);
   api = null;
   me = null;
@@ -715,12 +716,13 @@ function bindDnd() {
   };
   const overlay = $('#dropOverlay');
   const appVisible = () => { const a = $('#app'); return a && !a.classList.contains('is-hidden'); };
+  const vaultVisible = () => { const v = $('#vaultPage'); return v && !v.classList.contains('is-hidden'); };
   let depth = 0;
   const hide = () => { depth = 0; if (overlay) overlay.classList.add('is-hidden'); };
   document.addEventListener('dragenter', (e) => {
     if (!hasFiles(e)) return;
     e.preventDefault();
-    if (!appVisible()) return;
+    if (!appVisible() || vaultVisible()) return;
     depth += 1;
     if (overlay) overlay.classList.remove('is-hidden');
   });
@@ -735,7 +737,7 @@ function bindDnd() {
     e.preventDefault();
     const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
     hide();
-    if (!appVisible() || !files.length) return;
+    if (!appVisible() || vaultVisible() || !files.length) return;
     addFiles(files);
     showToast(`已添加 ${files.length} 个文件`, 'info');
   });
@@ -939,6 +941,243 @@ function bindProfile() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeProfile(); });
 }
 
+/* ===== 永久存放（文件库） ===== */
+let vault = { items: [] };
+let vaultView = 'grid';
+
+function vaultViewKey() { return 'openchat_vault_view::' + room.id; }
+function loadVaultView() {
+  try { return localStorage.getItem(vaultViewKey()) === 'list' ? 'list' : 'grid'; } catch { return 'grid'; }
+}
+function saveVaultView(v) { try { localStorage.setItem(vaultViewKey(), v); } catch {} }
+
+function vaultTimeLabel(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day} ${formatTime(iso)}`;
+}
+
+function vaultItemHtml(it) {
+  const kind = it.kind || 'file';
+  const icon = kind === 'image' ? '🖼️' : kind === 'video' ? '🎬' : '📄';
+  const thumb = kind === 'image'
+    ? `<div class="vault-thumb" data-vault-thumb="${escapeHtml(it.path)}"><span class="vault-thumb-ph">🖼️</span></div>`
+    : `<div class="vault-thumb"><span class="vault-thumb-icon">${icon}</span></div>`;
+  const previewBtn = (kind === 'image' || kind === 'video')
+    ? `<button type="button" class="ghost-btn sm" data-vault-action="preview" data-vault-id="${escapeHtml(it.id)}">预览</button>` : '';
+  return `<div class="vault-item">
+    ${thumb}
+    <div class="vault-info">
+      <span class="vault-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</span>
+      <span class="vault-meta">${formatBytes(it.size)} · ${escapeHtml(it.uploader || '未知')} · ${vaultTimeLabel(it.time)}</span>
+    </div>
+    <div class="vault-item-actions">
+      ${previewBtn}
+      <button type="button" class="ghost-btn sm" data-vault-action="download" data-vault-id="${escapeHtml(it.id)}">下载</button>
+      <button type="button" class="ghost-btn sm danger" data-vault-action="delete" data-vault-id="${escapeHtml(it.id)}">删除</button>
+    </div>
+  </div>`;
+}
+
+function renderVault() {
+  const listEl = $('#vaultList');
+  if (!listEl) return;
+  vaultView = vaultView === 'list' ? 'list' : 'grid';
+  listEl.className = 'vault-list ' + vaultView;
+  document.querySelectorAll('[data-vault-view]').forEach((b) => {
+    b.classList.toggle('is-active', b.getAttribute('data-vault-view') === vaultView);
+  });
+  const items = vault.items.slice().sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
+  listEl.innerHTML = items.map(vaultItemHtml).join('');
+  const emptyEl = $('#vaultEmpty');
+  if (emptyEl) emptyEl.classList.toggle('is-hidden', items.length > 0);
+  const sub = $('#vaultSub');
+  if (sub) {
+    const total = items.reduce((sum, it) => sum + (Number(it.size) || 0), 0);
+    sub.textContent = `${items.length} 个文件 · 共 ${formatBytes(total)}`;
+  }
+  hydrateVaultThumbs(listEl);
+}
+
+function hydrateVaultThumbs(box) {
+  box.querySelectorAll('[data-vault-thumb]:not([data-hydrated])').forEach((el) => {
+    el.setAttribute('data-hydrated', '1');
+    const path = el.getAttribute('data-vault-thumb');
+    loadMedia(path).then((url) => {
+      const img = document.createElement('img');
+      img.src = url; img.alt = ''; img.loading = 'lazy';
+      el.innerHTML = '';
+      el.appendChild(img);
+    }).catch(() => {});
+  });
+}
+
+async function refreshVault() {
+  if (!api) return;
+  try {
+    vault = await api.loadVault();
+    renderVault();
+  } catch (err) {
+    showToast('读取存放文件失败：' + (err.message || '未知错误'), 'error');
+  }
+}
+
+async function openVault() {
+  if (!api || !me) return;
+  const page = $('#vaultPage');
+  if (!page) return;
+  const pathEl = $('#vaultPath');
+  if (pathEl) pathEl.textContent = `${CONFIG.owner}/${room.repo}/${CONFIG.vaultDir}`;
+  vaultView = loadVaultView();
+  renderVault();
+  page.classList.remove('is-hidden');
+  await refreshVault();
+}
+
+function closeVault() {
+  const page = $('#vaultPage');
+  if (!page) return;
+  page.classList.add('is-hidden');
+  page.classList.remove('is-drag');
+}
+
+async function vaultUpload(files) {
+  if (!api || !me) return;
+  const list = Array.from(files || []).filter(Boolean);
+  if (!list.length) return;
+  const btn = $('#vaultUploadBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '上传中…'; }
+  let ok = 0;
+  try {
+    for (const f of list) {
+      if (f.size > CONFIG.maxFileSize) {
+        showToast(`「${f.name}」超过 ${formatBytes(CONFIG.maxFileSize)} 限制`, 'error');
+        continue;
+      }
+      try {
+        const id = makeId();
+        const path = await api.uploadVaultFile(id, f, safeFileName(f.name));
+        vault.items.push({
+          id,
+          name: f.name,
+          path,
+          size: f.size,
+          mime: f.type || '',
+          kind: kindOf(f.type, f.name),
+          uploader: me.username,
+          time: new Date().toISOString()
+        });
+        ok += 1;
+        renderVault();
+      } catch (err) {
+        showToast(`「${f.name}」上传失败：${err.message}`, 'error');
+      }
+    }
+    if (ok) {
+      await api.saveVault(vault);
+      showToast(`已存放 ${ok} 个文件`, 'success');
+    }
+  } catch (err) {
+    showToast('保存失败：' + (err.message || '未知错误'), 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '上传文件'; }
+  }
+}
+
+async function vaultPreview(it) {
+  if (!api || !it) return;
+  try {
+    const url = await loadMedia(it.path);
+    openLightbox(url, it.kind === 'video' ? 'video' : 'image');
+  } catch (err) {
+    showToast('预览失败：' + err.message, 'error');
+  }
+}
+
+async function vaultDownload(it) {
+  if (!api || !it) return;
+  try {
+    const url = await loadMedia(it.path);
+    const a = document.createElement('a');
+    a.href = url; a.download = it.name || 'file';
+    document.body.appendChild(a); a.click(); a.remove();
+  } catch (err) {
+    showToast('下载失败：' + err.message, 'error');
+  }
+}
+
+async function vaultDelete(it) {
+  if (!api || !it) return;
+  if (!window.confirm(`确定从永久存放中删除「${it.name}」吗？`)) return;
+  try {
+    await api.removeFile(it.path);
+    vault = { items: vault.items.filter((x) => x.id !== it.id) };
+    await api.saveVault(vault);
+    renderVault();
+    showToast('已删除', 'success');
+  } catch (err) {
+    showToast('删除失败：' + (err.message || '未知错误'), 'error');
+  }
+}
+
+function bindVault() {
+  const openBtn = $('#vaultBtn');
+  if (openBtn) openBtn.addEventListener('click', openVault);
+  const closeBtn = $('#vaultClose');
+  if (closeBtn) closeBtn.addEventListener('click', closeVault);
+  const pick = $('#vaultUploadBtn');
+  const input = $('#vaultFileInput');
+  if (pick && input) pick.addEventListener('click', () => input.click());
+  if (input) input.addEventListener('change', (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length) vaultUpload(files);
+  });
+  document.querySelectorAll('[data-vault-view]').forEach((b) => {
+    b.addEventListener('click', () => {
+      vaultView = b.getAttribute('data-vault-view') === 'list' ? 'list' : 'grid';
+      saveVaultView(vaultView);
+      renderVault();
+    });
+  });
+  const page = $('#vaultPage');
+  if (page) {
+    page.addEventListener('click', (e) => {
+      const btn = e.target.closest && e.target.closest('[data-vault-action]');
+      if (!btn) return;
+      const id = btn.getAttribute('data-vault-id');
+      const it = vault.items.find((x) => x.id === id);
+      if (!it) return;
+      const act = btn.getAttribute('data-vault-action');
+      if (act === 'preview') vaultPreview(it);
+      else if (act === 'download') vaultDownload(it);
+      else if (act === 'delete') vaultDelete(it);
+    });
+    const hasFiles = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+    page.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      page.classList.add('is-drag');
+    });
+    page.addEventListener('dragleave', (e) => {
+      if (e.target !== page) return;
+      page.classList.remove('is-drag');
+    });
+    page.addEventListener('drop', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      page.classList.remove('is-drag');
+      vaultUpload(Array.from((e.dataTransfer && e.dataTransfer.files) || []));
+    });
+  }
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeVault(); });
+}
+
 /* ===== 聊天室切换（两个聊天室完全独立，切换即重载当前房间会话） ===== */
 function switchRoom(id) {
   const target = findRoom(id);
@@ -1036,6 +1275,7 @@ async function init() {
   bindAuth();
   bindRooms();
   bindProfile();
+  bindVault();
   bindApp();
   bindComposer();
   bindEmoji();

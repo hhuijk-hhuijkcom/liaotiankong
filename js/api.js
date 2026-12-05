@@ -1,5 +1,5 @@
-import { CONFIG, defaultRoom } from './config.js?v=20261205o';
-import { hashPassword, normalizeUser } from './chat.js?v=20261205o';
+﻿import { CONFIG, defaultRoom } from './config.js?v=20261205p';
+import { hashPassword, normalizeUser } from './chat.js?v=20261205p';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -282,6 +282,28 @@ export class GitHubAPI {
   async uploadAvatar(fileName, blob) {
     const path = `${CONFIG.avatarsDir}/${fileName}`;
     await this.putFileSafe(path, await fileToBase64(blob), `avatar: ${fileName}`);
+    return path;
+  }
+
+  // ===== 永久存放：元数据 chat/files.json + 文件 chat/files/<id>/<name> =====
+  async loadVault() {
+    const file = await this.getFile(CONFIG.vaultFile);
+    if (!file || !file.text) return { items: [] };
+    try {
+      const parsed = JSON.parse(file.text);
+      return { items: Array.isArray(parsed && parsed.items) ? parsed.items : [] };
+    } catch { return { items: [] }; }
+  }
+
+  async saveVault(vault) {
+    const items = Array.isArray(vault && vault.items) ? vault.items : [];
+    const content = utf8ToBase64(JSON.stringify({ items }, null, 2));
+    await this.putFileSafe(CONFIG.vaultFile, content, `files: update (${items.length})`);
+  }
+
+  async uploadVaultFile(id, file, safeName) {
+    const path = `${CONFIG.vaultDir}/${id}/${safeName}`;
+    await this.putFileSafe(path, await fileToBase64(file), `files: ${safeName}`);
     return path;
   }
 
