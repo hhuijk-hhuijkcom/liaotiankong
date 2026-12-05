@@ -400,3 +400,40 @@ button { font-family: inherit; cursor: pointer; }
   .messages { padding: 14px 10px 6px; }
   .composer { padding: 8px 10px 12px; }
 }
+
+/* 设置弹窗 */
+.media-load-btn {
+  border: 1px dashed var(--border-strong); background: var(--bg-elev); color: var(--text-soft);
+  border-radius: 10px; padding: 22px 26px; font-size: 13px; cursor: pointer; width: 100%;
+}
+.media-load-btn:hover { border-color: var(--brand); color: var(--brand-strong); }
+
+.modal {
+  position: fixed; inset: 0; z-index: 85;
+  background: rgba(6, 8, 12, .5);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.modal-card {
+  width: min(440px, 94vw); max-height: 88vh; overflow-y: auto;
+  background: var(--bg-elev); border: 1px solid var(--border);
+  border-radius: 16px; box-shadow: var(--shadow-md);
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--border); }
+.modal-head h2 { margin: 0; font-size: 17px; }
+.modal-close { border: none; background: transparent; color: var(--text-soft); font-size: 24px; line-height: 1; cursor: pointer; width: 32px; height: 32px; border-radius: 8px; }
+.modal-close:hover { background: var(--bg-sunken); }
+.settings-body { padding: 8px 18px; }
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.set-row > span { font-size: 14px; color: var(--text); }
+.set-row small { color: var(--text-mute); font-size: 12px; }
+.set-row input { width: 84px; padding: 7px 9px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--bg); color: var(--text); font-size: 14px; text-align: center; }
+.set-switch { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border); font-size: 14px; cursor: pointer; }
+.set-switch input { width: 16px; height: 16px; accent-color: var(--brand); }
+.set-cache { display: flex; align-items: center; justify-content: space-between; padding: 14px 0; font-size: 13.5px; color: var(--text-soft); }
+.ghost-btn {
+  border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+  padding: 8px 14px; border-radius: 10px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+}
+.ghost-btn:hover { border-color: var(--brand); color: var(--brand-strong); }
+.settings-foot { display: flex; justify-content: space-between; gap: 12px; padding: 14px 18px; border-top: 1px solid var(--border); }
+.settings-foot .primary-btn { width: auto; margin: 0; padding: 9px 22px; }

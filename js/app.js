@@ -1,10 +1,11 @@
-import { CONFIG } from './config.js?v=20261205f';
-import { GitHubAPI } from './api.js?v=20261205f';
-import { Session } from './store.js?v=20261205f';
+import { CONFIG } from './config.js?v=20261205g';
+import { GitHubAPI } from './api.js?v=20261205g';
+import { Session } from './store.js?v=20261205g';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205g';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205f';
+} from './chat.js?v=20261205g';
 
 const $ = (s) => document.querySelector(s);
 
@@ -18,6 +19,7 @@ let serverMessages = [];
 let pendingMessages = [];
 const mediaCache = new Map();
 let toastTimer = null;
+let settings = loadSettings();
 
 function applyTheme(t) { document.documentElement.setAttribute('data-theme', t); }
 function initTheme() {
@@ -139,7 +141,7 @@ async function loadMessages(scrollBottom) {
   if (!api || !me) return;
   try {
     setConn('loading');
-    const msgs = await api.loadRecentMessages(CONFIG.recentDays);
+    const msgs = await api.loadRecentMessages(settings.recentDays);
     const merged = mergeMessages(msgs);
     const serialized = JSON.stringify(merged);
     const changed = serialized !== lastSerialized;
@@ -256,34 +258,73 @@ function renderMessages(msgs, scrollBottom) {
   }
 }
 
+let activeDownloads = 0;
+const downloadQueue = [];
+
+function pumpDownloads() {
+  const max = Math.max(1, settings.downloadThreads || 3);
+  while (activeDownloads < max && downloadQueue.length) {
+    const job = downloadQueue.shift();
+    activeDownloads += 1;
+    Promise.resolve().then(job.task).then(job.resolve, job.reject).finally(() => {
+      activeDownloads -= 1;
+      pumpDownloads();
+    });
+  }
+}
+
+function scheduleDownload(task) {
+  return new Promise((resolve, reject) => {
+    downloadQueue.push({ task, resolve, reject });
+    pumpDownloads();
+  });
+}
+
 async function loadMedia(path) {
-  if (mediaCache.has(path)) return mediaCache.get(path);
-  const blob = await api.getBlob(path);
-  const url = URL.createObjectURL(blob);
+  if (settings.cacheEnabled && mediaCache.has(path)) return mediaCache.get(path);
+  const url = await scheduleDownload(async () => {
+    const blob = await api.getBlob(path);
+    return URL.createObjectURL(blob);
+  });
+  const old = mediaCache.get(path);
+  if (old && old !== url) { try { URL.revokeObjectURL(old); } catch {} }
   mediaCache.set(path, url);
   return url;
 }
 
 function hydrateMedia(box) {
-  box.querySelectorAll('[data-media-path]:not([data-hydrated])').forEach(async (el) => {
+  box.querySelectorAll('[data-media-path]:not([data-hydrated])').forEach((el) => {
     el.setAttribute('data-hydrated', '1');
     const path = el.getAttribute('data-media-path');
     const kind = el.getAttribute('data-media-kind');
-    try {
-      const url = await loadMedia(path);
-      el.innerHTML = '';
-      if (kind === 'video') {
-        const v = document.createElement('video');
-        v.src = url; v.controls = true; v.preload = 'metadata';
-        el.appendChild(v);
-      } else {
-        const img = document.createElement('img');
-        img.src = url; img.alt = '图片'; img.loading = 'lazy';
-        el.appendChild(img);
-        el.addEventListener('click', () => openLightbox(url, kind));
+    const load = async () => {
+      try {
+        const url = await loadMedia(path);
+        el.innerHTML = '';
+        if (kind === 'video') {
+          const v = document.createElement('video');
+          v.src = url; v.controls = true; v.preload = 'metadata';
+          el.appendChild(v);
+        } else {
+          const img = document.createElement('img');
+          img.src = url; img.alt = '图片'; img.loading = 'lazy';
+          el.appendChild(img);
+          el.addEventListener('click', () => openLightbox(url, kind));
+        }
+      } catch {
+        el.innerHTML = '<div class="media-loading">加载失败</div>';
       }
-    } catch {
-      el.innerHTML = '<div class="media-loading">加载失败</div>';
+    };
+    if (settings.autoLoadMedia) {
+      load();
+    } else {
+      el.innerHTML = '<button type="button" class="media-load-btn">点击加载图片/视频</button>';
+      const btn = el.querySelector('.media-load-btn');
+      if (btn) btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        el.innerHTML = '<div class="media-loading"><span class="spinner"></span>加载中</div>';
+        load();
+      });
     }
   });
   box.querySelectorAll('[data-local-src]:not([data-hydrated])').forEach((el) => {
@@ -459,7 +500,7 @@ function startPolling() {
   stopPolling();
   pollTimer = setInterval(() => {
     if (document.visibilityState === 'visible') loadMessages(false);
-  }, CONFIG.pollInterval);
+  }, Math.max(2, settings.pollInterval || 5) * 1000);
 }
 
 function stopPolling() {
@@ -580,6 +621,65 @@ function bindComposer() {
   });
 }
 
+function renderSettingsForm() {
+  const set = (id, val) => { const el = $(id); if (el) el.value = val; };
+  set('#setThreads', settings.downloadThreads);
+  set('#setPoll', settings.pollInterval);
+  set('#setDays', settings.recentDays);
+  const am = $('#setAutoMedia'); if (am) am.checked = !!settings.autoLoadMedia;
+  const ce = $('#setCache'); if (ce) ce.checked = !!settings.cacheEnabled;
+  const cnt = $('#cacheCount'); if (cnt) cnt.textContent = String(mediaCache.size);
+}
+
+function openSettings() { renderSettingsForm(); const m = $('#settingsModal'); if (m) m.classList.remove('is-hidden'); }
+function closeSettings() { const m = $('#settingsModal'); if (m) m.classList.add('is-hidden'); }
+
+function clearMediaCache() {
+  for (const url of mediaCache.values()) { try { URL.revokeObjectURL(url); } catch {} }
+  mediaCache.clear();
+  const cnt = $('#cacheCount'); if (cnt) cnt.textContent = '0';
+  if (api && me) { lastSerialized = null; renderAll(false); }
+  showToast('已清空附件缓存', 'success');
+}
+
+function applySettings(next) {
+  settings = saveSettings(next);
+  startPolling();
+  lastSerialized = null;
+  if (api && me) loadMessages(true); else renderAll(false);
+}
+
+function bindSettings() {
+  const openBtn = $('#settingsBtn'); if (openBtn) openBtn.addEventListener('click', openSettings);
+  const closeBtn = $('#settingsClose'); if (closeBtn) closeBtn.addEventListener('click', closeSettings);
+  const modal = $('#settingsModal');
+  if (modal) modal.addEventListener('click', (e) => { if (e.target.id === 'settingsModal') closeSettings(); });
+  const saveBtn = $('#settingsSave');
+  if (saveBtn) saveBtn.addEventListener('click', () => {
+    applySettings({
+      downloadThreads: $('#setThreads').value,
+      pollInterval: $('#setPoll').value,
+      recentDays: $('#setDays').value,
+      autoLoadMedia: $('#setAutoMedia').checked,
+      cacheEnabled: $('#setCache').checked
+    });
+    closeSettings();
+    showToast('设置已保存', 'success');
+  });
+  const resetBtn = $('#settingsReset');
+  if (resetBtn) resetBtn.addEventListener('click', () => {
+    $('#setThreads').value = DEFAULT_SETTINGS.downloadThreads;
+    $('#setPoll').value = DEFAULT_SETTINGS.pollInterval;
+    $('#setDays').value = DEFAULT_SETTINGS.recentDays;
+    $('#setAutoMedia').checked = DEFAULT_SETTINGS.autoLoadMedia;
+    $('#setCache').checked = DEFAULT_SETTINGS.cacheEnabled;
+    showToast('已恢复默认值（点“保存设置”生效）', 'info');
+  });
+  const clearBtn = $('#clearCacheBtn');
+  if (clearBtn) clearBtn.addEventListener('click', clearMediaCache);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSettings(); });
+}
+
 function bindApp() {
   $('#messages').addEventListener('click', (e) => {
     const rb = e.target.closest && e.target.closest('.retry-btn');
@@ -605,6 +705,7 @@ async function init() {
   bindComposer();
   bindEmoji();
   bindDnd();
+  bindSettings();
   const u = Session.getUsername();
   if (u) $('#username').value = u;
   const resumed = await resumeSession();
