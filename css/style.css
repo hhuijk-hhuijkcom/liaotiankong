@@ -117,7 +117,6 @@ button { font-family: inherit; cursor: pointer; }
   font-size: 14px; font-weight: 600; cursor: pointer; text-align: left;
   transition: border-color .15s, background .15s, color .15s;
 }
-.room-pick-repo { font-size: 11px; color: var(--text-mute); font-weight: 500; }
 .room-pick:hover { border-color: var(--brand); }
 .room-pick.is-active { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-strong); }
 .tab {

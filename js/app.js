@@ -1,11 +1,11 @@
-import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205m';
-import { GitHubAPI, fileToBase64 } from './api.js?v=20261205m';
-import { Session } from './store.js?v=20261205m';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205m';
+import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205n';
+import { GitHubAPI, fileToBase64 } from './api.js?v=20261205n';
+import { Session } from './store.js?v=20261205n';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205n';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205m';
+} from './chat.js?v=20261205n';
 
 const $ = (s) => document.querySelector(s);
 
@@ -957,7 +957,7 @@ function buildRoomPicker() {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'room-pick' + (r.id === room.id ? ' is-active' : '');
-    b.innerHTML = `<span class="room-pick-name">${escapeHtml(r.name)}</span><span class="room-pick-repo">${escapeHtml(r.repo)}</span>`;
+    b.innerHTML = `<span class="room-pick-name">${escapeHtml(r.name)}</span>`;
     b.addEventListener('click', () => switchRoom(r.id));
     box.appendChild(b);
   }
@@ -1023,11 +1023,9 @@ function bindApp() {
 
 async function init() {
   initTheme();
-  document.title = `OpenChat · ${room.name}`;
+  document.title = `hhuijk开放 · ${room.name}`;
   const roomLabel = $('#roomLabel');
   if (roomLabel) roomLabel.textContent = room.name;
-  const authRepo = $('#authRepo');
-  if (authRepo) authRepo.textContent = `${CONFIG.owner}/${room.repo}`;
   const tokenInput = $('#token');
   if (tokenInput) tokenInput.placeholder = `访问 ${room.repo} 的令牌`;
   bindAuth();
