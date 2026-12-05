@@ -480,3 +480,36 @@ button { font-family: inherit; cursor: pointer; }
   .user-chip { max-width: 70px; }
   .msg { max-width: 94%; }
 }
+
+/* ===== 引用回复 ===== */
+.quote {
+  display: block; border-left: 3px solid var(--brand);
+  background: var(--bg-sunken); border-radius: 8px;
+  padding: 5px 10px; margin-bottom: 6px; cursor: pointer;
+}
+.quote-author { display: block; font-size: 12px; font-weight: 700; color: var(--brand-strong); margin-bottom: 2px; }
+.quote-text { display: block; font-size: 12.5px; color: var(--text-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg.me .quote { background: rgba(255,255,255,.18); border-left-color: rgba(255,255,255,.75); }
+.msg.me .quote-author { color: #fff; }
+.msg.me .quote-text { color: rgba(255,255,255,.9); }
+.bubble-text { white-space: pre-wrap; }
+.reply-action {
+  border: none; background: transparent; color: var(--text-mute);
+  font-size: 12px; cursor: pointer; padding: 0 2px; margin-left: 2px;
+}
+.reply-action:hover { color: var(--brand-strong); }
+.msg.flash .bubble { animation: flash .9s ease; }
+@keyframes flash { 0% { box-shadow: 0 0 0 3px var(--brand); } 100% { box-shadow: none; } }
+
+.reply-bar {
+  max-width: 880px; margin: 0 auto 6px;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; background: var(--bg-sunken);
+  border: 1px solid var(--border); border-left: 3px solid var(--brand);
+  border-radius: 10px;
+}
+.reply-content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.reply-title { font-size: 12px; color: var(--text-mute); }
+.reply-text { font-size: 13px; color: var(--text-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reply-cancel { border: none; background: transparent; color: var(--text-mute); font-size: 20px; line-height: 1; cursor: pointer; width: 28px; height: 28px; border-radius: 6px; }
+.reply-cancel:hover { background: var(--bg-elev); color: var(--danger); }

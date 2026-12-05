@@ -1,11 +1,11 @@
-import { CONFIG } from './config.js?v=20261205i';
-import { GitHubAPI } from './api.js?v=20261205i';
-import { Session } from './store.js?v=20261205i';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205i';
+import { CONFIG } from './config.js?v=20261205j';
+import { GitHubAPI } from './api.js?v=20261205j';
+import { Session } from './store.js?v=20261205j';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205j';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml
-} from './chat.js?v=20261205i';
+} from './chat.js?v=20261205j';
 
 const $ = (s) => document.querySelector(s);
 
@@ -20,6 +20,7 @@ let pendingMessages = [];
 const mediaCache = new Map();
 let toastTimer = null;
 let settings = loadSettings();
+let replyTarget = null;
 
 function applyTheme(t) {
   document.documentElement.setAttribute('data-theme', t);
@@ -227,17 +228,23 @@ function renderMessage(m) {
       attHtml += `<div class="attachments">${files}</div>`;
     }
   }
-  const textHtml = m.text ? `<div class="bubble">${escapeHtml(m.text)}</div>` : '';
+  let quoteHtml = '';
+  if (m.reply && (m.reply.author || m.reply.text)) {
+    quoteHtml = `<div class="quote" data-quote-id="${escapeHtml(m.reply.id || '')}"><span class="quote-author">${escapeHtml(m.reply.author || '')}</span><span class="quote-text">${escapeHtml(m.reply.text || '')}</span></div>`;
+  }
+  const hasBubble = !!(m.text || quoteHtml);
+  const textHtml = hasBubble ? `<div class="bubble">${quoteHtml}${m.text ? `<span class="bubble-text">${escapeHtml(m.text)}</span>` : ''}</div>` : '';
   let statusHtml = '';
   if (m._failed) {
     statusHtml = `<div class="msg-status failed">发送失败 <button type="button" class="retry-btn" data-retry-id="${escapeHtml(m.id)}">重试</button></div>`;
   } else if (m._pending) {
     statusHtml = `<div class="msg-status pending"><span class="spinner tiny"></span>发送中…</div>`;
   }
-  return `<div class="msg ${isMe ? 'me' : ''}${m._failed ? ' msg-failed' : ''}">
+  const replyBtn = m._pending ? '' : `<button type="button" class="reply-action" data-reply-id="${escapeHtml(m.id)}" title="引用回复">引用</button>`;
+  return `<div class="msg ${isMe ? 'me' : ''}${m._failed ? ' msg-failed' : ''}" data-id="${escapeHtml(m.id)}">
     <div class="avatar" style="background:${colorFor(m.author)}">${escapeHtml(initial(m.author))}</div>
     <div class="msg-body">
-      <div class="msg-meta"><span class="msg-author">${isMe ? '我' : escapeHtml(m.author || '未知')}</span><span>${formatTime(m.time)}</span></div>
+      <div class="msg-meta"><span class="msg-author">${isMe ? '我' : escapeHtml(m.author || '未知')}</span><span>${formatTime(m.time)}</span>${replyBtn}</div>
       ${textHtml}
       ${attHtml}
       ${statusHtml}
@@ -427,12 +434,54 @@ function renderPreviews() {
   });
 }
 
+function summaryOf(m) {
+  if (!m) return '';
+  if (m.text && m.text.trim()) return m.text.trim().slice(0, 120);
+  const atts = Array.isArray(m.attachments) ? m.attachments : [];
+  if (atts.length) {
+    const a = atts[0];
+    if (a.kind === 'image') return '[图片]';
+    if (a.kind === 'video') return '[视频]';
+    return '[文件] ' + (a.name || '');
+  }
+  return '';
+}
+
+function findMessageById(id) {
+  return mergeMessages([...serverMessages, ...pendingMessages]).find((m) => m.id === id);
+}
+
+function setReplyTarget(m) {
+  if (!m) return;
+  replyTarget = { id: m.id, author: m.author, text: summaryOf(m) };
+  const au = $('#replyAuthor'); const tx = $('#replyText'); const bar = $('#replyBar');
+  if (au) au.textContent = m.author || '';
+  if (tx) tx.textContent = replyTarget.text;
+  if (bar) bar.classList.remove('is-hidden');
+  const ta = $('#textInput'); if (ta) ta.focus();
+}
+
+function clearReplyTarget() {
+  replyTarget = null;
+  const bar = $('#replyBar'); if (bar) bar.classList.add('is-hidden');
+}
+
+function flashMessage(id) {
+  const safeId = (window.CSS && CSS.escape) ? CSS.escape(id) : id;
+  const el = document.querySelector(`.msg[data-id="${safeId}"]`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1000);
+}
+
 function sendMessage() {
   if (!api || !me) return;
   const ta = $('#textInput');
   const text = ta.value.trim();
   if (!text && pendingFiles.length === 0) return;
   toggleEmojiPanel(false);
+  const replySnapshot = replyTarget ? { id: replyTarget.id, author: replyTarget.author, text: replyTarget.text } : null;
   const id = makeId();
   const now = new Date();
   const atts = pendingFiles.map((pf) => ({
@@ -450,12 +499,14 @@ function sendMessage() {
     text,
     time: now.toISOString(),
     attachments: atts,
+    reply: replySnapshot,
     _pending: true,
     _failed: false
   };
   pendingFiles = [];
   renderPreviews();
   ta.value = '';
+  clearReplyTarget();
   autoGrow();
   pendingMessages.push(localMsg);
   renderAll(true);
@@ -478,7 +529,8 @@ async function processMessage(localMsg) {
       author: localMsg.author,
       text: localMsg.text,
       time: localMsg.time,
-      attachments: serverAtts
+      attachments: serverAtts,
+      reply: localMsg.reply || null
     };
     await api.appendMessage(dayKey(new Date(localMsg.time)), serverMsg);
     localMsg._pending = false;
@@ -691,8 +743,14 @@ function bindSettings() {
 function bindApp() {
   $('#messages').addEventListener('click', (e) => {
     const rb = e.target.closest && e.target.closest('.retry-btn');
-    if (rb) retryMessage(rb.getAttribute('data-retry-id'));
+    if (rb) { retryMessage(rb.getAttribute('data-retry-id')); return; }
+    const ra = e.target.closest && e.target.closest('.reply-action');
+    if (ra) { const m = findMessageById(ra.getAttribute('data-reply-id')); if (m) setReplyTarget(m); return; }
+    const q = e.target.closest && e.target.closest('.quote');
+    if (q) { const qid = q.getAttribute('data-quote-id'); if (qid) flashMessage(qid); return; }
   });
+  const replyCancelBtn = $('#replyCancel');
+  if (replyCancelBtn) replyCancelBtn.addEventListener('click', clearReplyTarget);
   $('#refreshBtn').addEventListener('click', () => loadMessages(true));
   $('#logoutBtn').addEventListener('click', logout);
   $('#themeBtn').addEventListener('click', () => {
