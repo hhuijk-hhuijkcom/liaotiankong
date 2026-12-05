@@ -1,5 +1,5 @@
-import { CONFIG } from './config.js';
-import { hashPassword, normalizeUser } from './chat.js';
+import { CONFIG } from './config.js?v=20261205b';
+import { hashPassword, normalizeUser } from './chat.js?v=20261205b';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -26,6 +26,8 @@ async function fileToBase64(file) {
   return bytesToBase64(buf);
 }
 
+function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+
 export class GitHubAPI {
   constructor(token, owner, repo, branch) {
     this.token = token;
@@ -50,6 +52,7 @@ export class GitHubAPI {
   async request(url, opts = {}) {
     const res = await fetch(url, {
       ...opts,
+      cache: 'no-store',
       headers: this.headers({ Accept: 'application/vnd.github+json', ...(opts.headers || {}) })
     });
     if (!res.ok) {
@@ -77,6 +80,7 @@ export class GitHubAPI {
 
   async listDir(path) {
     const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+      cache: 'no-store',
       headers: this.headers({ Accept: 'application/vnd.github+json' })
     });
     if (res.status === 404) return [];
@@ -91,6 +95,7 @@ export class GitHubAPI {
 
   async getFile(path) {
     const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+      cache: 'no-store',
       headers: this.headers({ Accept: 'application/vnd.github+json' })
     });
     if (res.status === 404) return null;
@@ -107,6 +112,7 @@ export class GitHubAPI {
 
   async getRawText(path) {
     const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+      cache: 'no-store',
       headers: this.headers({ Accept: 'application/vnd.github.v3.raw' })
     });
     if (res.status === 404) return null;
@@ -120,6 +126,7 @@ export class GitHubAPI {
 
   async getBlob(path) {
     const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+      cache: 'no-store',
       headers: this.headers({ Accept: 'application/vnd.github.v3.raw' })
     });
     if (!res.ok) {
@@ -141,6 +148,27 @@ export class GitHubAPI {
     return res.json();
   }
 
+  async putFileSafe(path, base64Content, message) {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let existing = null;
+      try { existing = await this.getFile(path); } catch {}
+      try {
+        return await this.putFile(path, base64Content, message, existing ? existing.sha : undefined);
+      } catch (err) {
+        lastErr = err;
+        const text = String((err && err.message) || '');
+        const retryable = err.status === 409 || err.status === 422 || /sha/i.test(text);
+        if (retryable && attempt < 3) {
+          await sleep(350 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr;
+  }
+
   async deleteFile(path, message, sha) {
     await this.request(this.contentsUrl(path), {
       method: 'DELETE',
@@ -159,9 +187,8 @@ export class GitHubAPI {
   }
 
   async saveUsers(users) {
-    const file = await this.getFile(CONFIG.usersFile);
     const content = utf8ToBase64(JSON.stringify(users, null, 2));
-    await this.putFile(CONFIG.usersFile, content, `accounts: update (${users.length})`, file ? file.sha : undefined);
+    await this.putFileSafe(CONFIG.usersFile, content, `accounts: update (${users.length})`);
   }
 
   async register(username, password) {
@@ -205,8 +232,10 @@ export class GitHubAPI {
 
   async appendMessage(day, msg) {
     const path = `${CONFIG.messagesDir}/${day}.json`;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const file = await this.getFile(path);
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let file = null;
+      try { file = await this.getFile(path); } catch {}
       let arr = [];
       if (file && file.text) {
         try { const parsed = JSON.parse(file.text); if (Array.isArray(parsed)) arr = parsed; } catch {}
@@ -217,19 +246,23 @@ export class GitHubAPI {
         await this.putFile(path, content, `chat: ${day} · ${msg.author}`, file ? file.sha : undefined);
         return;
       } catch (err) {
-        if ((err.status === 409 || err.status === 422) && attempt < 2) {
-          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        lastErr = err;
+        const text = String((err && err.message) || '');
+        const retryable = err.status === 409 || err.status === 422 || /sha/i.test(text);
+        if (retryable && attempt < 3) {
+          await sleep(350 * (attempt + 1));
           continue;
         }
         throw err;
       }
     }
+    throw lastErr;
   }
 
   async uploadMedia(messageId, file, safeName) {
     const path = `${CONFIG.mediaDir}/${messageId}/${safeName}`;
     const b64 = await fileToBase64(file);
-    await this.putFile(path, b64, `media: ${safeName}`);
+    await this.putFileSafe(path, b64, `media: ${safeName}`);
     return { path };
   }
 }
