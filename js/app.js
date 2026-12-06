@@ -1,16 +1,16 @@
-﻿﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207b';
-import { createClient, fileToBase64 } from './api.js?v=20261207b';
-import { Session } from './store.js?v=20261207b';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207b';
+﻿﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207c';
+import { createClient, fileToBase64 } from './api.js?v=20261207c';
+import { Session } from './store.js?v=20261207c';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207c';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207b';
+} from './chat.js?v=20261207c';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207b';
+} from './media-store.js?v=20261207c';
 
 const $ = (s) => document.querySelector(s);
 
@@ -30,6 +30,8 @@ let pendingMessages = [];
 const mediaCache = new Map();          // 内存里的 blob URL（本次会话）
 const localUrls = new Map();           // path -> 本机 blob URL（自己上传 / 已缓存）
 const queuedPaths = new Set();         // 正在下载的 path，避免重复请求
+let stickToBottom = true;              // 是否吸附在消息列表底部
+let mediaResizeObserver = null;        // 图片/视频撑高时保持贴底
 let toastTimer = null;
 let settings = loadSettings();
 let replyTarget = null;
@@ -501,10 +503,41 @@ function renderMessage(m) {
   </div>`;
 }
 
+function isNearBottom(box, threshold = 80) {
+  return box.scrollHeight - box.scrollTop - box.clientHeight <= threshold;
+}
+
+/** 贴底时，图片/视频异步加载把内容撑高也要继续贴住（否则会“弹到上面”） */
+function watchMediaGrowth(box) {
+  if (!window.ResizeObserver) return;
+  if (mediaResizeObserver) { mediaResizeObserver.disconnect(); mediaResizeObserver = null; }
+  const inner = box.querySelector('.messages-inner');
+  if (!inner) return;
+  mediaResizeObserver = new ResizeObserver(() => {
+    if (stickToBottom) box.scrollTop = box.scrollHeight;
+  });
+  mediaResizeObserver.observe(inner);
+}
+
+/** 立刻贴底，并在随后几帧再补几次（图片、视频、键盘弹起都会改变高度） */
+function pinBottom(box, extra = true) {
+  if (!box) return;
+  stickToBottom = true;
+  box.scrollTop = box.scrollHeight;
+  requestAnimationFrame(() => { if (stickToBottom) box.scrollTop = box.scrollHeight; });
+  if (extra) {
+    [80, 200, 420, 800].forEach((t) => setTimeout(() => {
+      if (stickToBottom && box.isConnected) box.scrollTop = box.scrollHeight;
+    }, t));
+  }
+}
+
 function renderMessages(msgs, scrollBottom) {
   const box = $('#messages');
   const prevTop = box.scrollTop;
-  const nearBottom = box.scrollHeight - prevTop - box.clientHeight < 160;
+  const nearBottom = isNearBottom(box, 160);
+  const keepPinned = scrollBottom || nearBottom || stickToBottom;
+
   if (!msgs.length) {
     box.innerHTML = '<div class="messages-inner"><div class="empty-state">还没有消息，发送第一条吧 👋</div></div>';
     return;
@@ -519,10 +552,10 @@ function renderMessages(msgs, scrollBottom) {
   box.innerHTML = html;
   hydrateAvatars(box);
   hydrateMedia(box);
+  watchMediaGrowth(box);
   // 同步定位，不用平滑滚动：避免“发送中”状态消失后列表被动画推回，产生回弹
-  if (scrollBottom || nearBottom) {
-    box.scrollTop = box.scrollHeight;
-    requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+  if (keepPinned) {
+    pinBottom(box, false);
   } else {
     box.scrollTop = prevTop;
   }
@@ -865,6 +898,7 @@ function sendMessage() {
     _pending: true,
     _failed: false
   };
+  stickToBottom = true;
   pendingFiles = [];
   renderPreviews();
   ta.value = '';
@@ -1842,6 +1876,29 @@ function bindApp() {
   const replyCancelBtn = $('#replyCancel');
   if (replyCancelBtn) replyCancelBtn.addEventListener('click', clearReplyTarget);
   $('#refreshBtn').addEventListener('click', () => loadMessages(true));
+
+  // 记录用户是否在看最新消息：贴底才自动跟随，翻历史时不打扰
+  const messagesEl = $('#messages');
+  if (messagesEl) {
+    messagesEl.addEventListener('scroll', () => {
+      stickToBottom = isNearBottom(messagesEl);
+    }, { passive: true });
+  }
+  // 键盘弹起 / 收起、横竖屏切换后重新贴底
+  const repoBottom = () => {
+    const box = $('#messages');
+    if (box && stickToBottom) box.scrollTop = box.scrollHeight;
+  };
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', repoBottom);
+  window.addEventListener('resize', () => setTimeout(repoBottom, 60));
+  window.addEventListener('orientationchange', () => setTimeout(repoBottom, 300));
+  const taInput = $('#textInput');
+  if (taInput) {
+    taInput.addEventListener('focus', () => {
+      stickToBottom = true;
+      setTimeout(() => pinBottom($('#messages'), false), 260);
+    });
+  }
   $('#logoutBtn').addEventListener('click', logout);
   $('#themeBtn').addEventListener('click', () => {
     const cur = document.documentElement.getAttribute('data-theme');
