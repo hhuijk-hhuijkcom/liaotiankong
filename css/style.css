@@ -286,11 +286,15 @@ button { font-family: inherit; cursor: pointer; }
   word-wrap: break-word; overflow-wrap: anywhere;
   box-shadow: var(--shadow-sm);
   white-space: pre-wrap;
+  /* 气泡按内容收缩：短消息不再被上方的昵称/时间行撑宽，右侧不留空白 */
+  display: flex; flex-direction: column; align-items: flex-start;
+  width: fit-content; max-width: 100%;
 }
 .msg.me .bubble {
   background: var(--bubble-me); color: var(--bubble-me-text);
   border-color: transparent;
   border-bottom-left-radius: 14px; border-bottom-right-radius: 4px;
+  margin-left: auto;
 }
 .bubble + .attachments { margin-top: 8px; }
 .attachments { display: flex; flex-direction: column; gap: 8px; }
@@ -560,6 +564,8 @@ button { font-family: inherit; cursor: pointer; }
   display: block; border-left: 3px solid var(--brand);
   background: var(--bg-sunken); border-radius: 8px;
   padding: 5px 10px; margin-bottom: 6px; cursor: pointer;
+  /* 引用过长时截断，不把整条气泡撑成一行宽 */
+  max-width: 240px;
 }
 .quote-author { display: block; font-size: 12px; font-weight: 700; color: var(--brand-strong); margin-bottom: 2px; }
 .quote-text { display: block; font-size: 12.5px; color: var(--text-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
