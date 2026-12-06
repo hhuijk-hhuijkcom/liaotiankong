@@ -1,16 +1,16 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207e';
-import { createClient, fileToBase64 } from './api.js?v=20261207e';
-import { Session } from './store.js?v=20261207e';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207e';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207g';
+import { createClient, fileToBase64 } from './api.js?v=20261207g';
+import { Session } from './store.js?v=20261207g';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207g';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207e';
+} from './chat.js?v=20261207g';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207e';
+} from './media-store.js?v=20261207g';
 
 const $ = (s) => document.querySelector(s);
 
@@ -486,10 +486,13 @@ function renderMessage(m) {
   const hasBubble = !!(m.text || quoteHtml);
   const textHtml = hasBubble ? `<div class="bubble">${quoteHtml}${m.text ? `<span class="bubble-text">${escapeHtml(m.text)}</span>` : ''}</div>` : '';
   let statusHtml = '';
-  if (m._failed) {
+  if (m._pending) {
+    const prog = m._uploadProgress ? `上传附件 ${m._uploadProgress}` : '发送中…';
+    statusHtml = `<div class="msg-status pending"><span class="spinner tiny"></span>${escapeHtml(prog)}</div>`;
+  } else if (m._waiting) {
+    statusHtml = `<div class="msg-status pending waiting"><span class="spinner tiny"></span>网络不稳定，自动重试中… <button type="button" class="retry-btn" data-retry-id="${escapeHtml(m.id)}">立即重试</button></div>`;
+  } else if (m._failed) {
     statusHtml = `<div class="msg-status failed">发送失败 <button type="button" class="retry-btn" data-retry-id="${escapeHtml(m.id)}">重试</button></div>`;
-  } else if (m._pending) {
-    statusHtml = `<div class="msg-status pending"><span class="spinner tiny"></span>发送中…</div>`;
   }
   const replyBtn = m._pending ? '' : `<button type="button" class="reply-action" data-reply-id="${escapeHtml(m.id)}" title="引用回复">引用</button>`;
   return `<div class="msg ${isMe ? 'me' : ''}${m._failed ? ' msg-failed' : ''}" data-id="${escapeHtml(m.id)}">
@@ -1070,61 +1073,279 @@ function sendMessage() {
   autoGrow();
   pendingMessages.push(localMsg);
   renderAll(true);
+  // 先落盘到待发队列，App 被杀掉也能重启后自动续发
+  upsertOutbox(localMsg);
+  stashOutboxBlobs(localMsg).catch(() => {});
   processMessage(localMsg);
 }
 
-async function processMessage(localMsg) {
+/* ===== 发送队列：弱网下的自动重发 + 分步上传 ===== */
+const OPTIMISTIC_CLEAR_MS = 3000;   // 3 秒后收起「发送中」，避免弱网一直转圈
+const OUTBOX_KEY = `openchat_outbox::${room.id}`;
+const outboxBlobKey = (id, i) => `outbox::${room.id}::${id}::${i}`;
+const processingIds = new Set();
+let retryTimer = null;
+let retryDelay = 3000;
+let flushing = false;
+
+function serializableMsg(m, atts) {
+  return {
+    id: m.id,
+    author: m.author,
+    text: m.text,
+    time: m.time,
+    attachments: (atts || m.attachments || []).map((a) => ({
+      name: a.name, path: a.path || null, size: a.size, mime: a.mime, kind: a.kind
+    })),
+    reply: m.reply || null
+  };
+}
+
+/* --- 待发送队列持久化：关掉 App 也不会丢，有网自动发 --- */
+function readOutbox() {
   try {
-    const serverAtts = [];
-    for (const a of localMsg.attachments) {
-      if (a._file) {
-        const safe = safeFileName(a.name);
-        await api.uploadMedia(localMsg.id, a._file, safe);
-        a.path = `${CONFIG.mediaDir}/${localMsg.id}/${safe}`;
-        // 关键：自己刚上传的文件直接留在本机，渲染时不必再从仓库下一遍
-        a._localUrl = await keepLocal(a.path, a._file);
-      }
-      serverAtts.push({ name: a.name, path: a.path, size: a.size, mime: a.mime, kind: a.kind });
+    const raw = localStorage.getItem(OUTBOX_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+
+function writeOutbox(list) {
+  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list.slice(-50))); } catch {}
+}
+
+function upsertOutbox(msg) {
+  const list = readOutbox();
+  const entry = {
+    id: msg.id, author: msg.author, text: msg.text, time: msg.time, reply: msg.reply || null,
+    atts: (msg.attachments || []).map((a, i) => ({
+      i, name: a.name, size: a.size, mime: a.mime, kind: a.kind, path: a.path || null
+    }))
+  };
+  const idx = list.findIndex((e) => e && e.id === msg.id);
+  if (idx >= 0) list[idx] = entry; else list.push(entry);
+  writeOutbox(list);
+}
+
+function dropOutbox(id) {
+  writeOutbox(readOutbox().filter((e) => e && e.id !== id));
+  for (let i = 0; i < 10; i += 1) deleteMedia(outboxBlobKey(id, i)).catch(() => {});
+}
+
+async function stashOutboxBlobs(msg) {
+  const atts = msg.attachments || [];
+  for (let i = 0; i < atts.length; i += 1) {
+    const a = atts[i];
+    if (a && a._file) {
+      try { await putMedia(outboxBlobKey(msg.id, i), a._file, { room: room.id }); } catch {}
     }
-    const serverMsg = {
-      id: localMsg.id,
-      author: localMsg.author,
-      text: localMsg.text,
-      time: localMsg.time,
-      attachments: serverAtts,
-      reply: localMsg.reply || null
-    };
-    await api.appendMessage(dayKey(new Date(localMsg.time)), serverMsg);
-    localMsg._pending = false;
-    localMsg._failed = false;
-    lastSerialized = null;
-    await loadMessages(false);
-  } catch (err) {
-    localMsg._pending = false;
-    localMsg._failed = true;
-    localMsg._error = err.message;
-    renderAll(false);
-    showToast('发送失败：' + err.message, 'error');
   }
+}
+
+/* --- 并发上传附件（2 路），边传边显示进度 --- */
+async function uploadAttachments(localMsg, list) {
+  if (!list.length) return;
+  const queue = list.slice();
+  let done = 0;
+  localMsg._uploadProgress = `0/${list.length}`;
+  const worker = async () => {
+    while (queue.length) {
+      const a = queue.shift();
+      if (!a || !a._file) { done += 1; continue; }
+      const safe = safeFileName(a.name);
+      await api.uploadMedia(localMsg.id, a._file, safe);
+      a.path = `${CONFIG.mediaDir}/${localMsg.id}/${safe}`;
+      a._localUrl = await keepLocal(a.path, a._file);
+      done += 1;
+      localMsg._uploadProgress = `${done}/${list.length}`;
+      upsertOutbox(localMsg);            // 已传完的记下来，重试不必再传
+      renderAll(false);
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  localMsg._uploadProgress = '';
+}
+
+function mergeSentMessage(localMsg) {
+  const seq = serializableMsg(localMsg);
+  const idx = serverMessages.findIndex((m) => m && m.id === localMsg.id);
+  if (idx >= 0) serverMessages[idx] = seq; else serverMessages.push(seq);
+  saveMsgCache(serverMessages);
+  const p = pendingMessages.findIndex((m) => m.id === localMsg.id);
+  if (p >= 0) pendingMessages.splice(p, 1);
+  dropOutbox(localMsg.id);
+}
+
+async function processMessage(localMsg) {
+  if (!api || !me || processingIds.has(localMsg.id)) return;
+  processingIds.add(localMsg.id);
+  const day = dayKey(new Date(localMsg.time));
+  const atts = localMsg.attachments || [];
+  const needUpload = atts.filter((a) => a._file && !a.path);
+  localMsg._pending = true;
+  localMsg._waiting = false;
+  localMsg._failed = false;
+
+  // 弱网“秒发”观感：3 秒后就不再显示「发送中」，后台继续传，失败了再提示重试
+  if (localMsg._softTimer) clearTimeout(localMsg._softTimer);
+  localMsg._softTimer = setTimeout(() => {
+    if (!localMsg._pending) return;
+    localMsg._pending = false;
+    localMsg._uploadProgress = '';
+    localMsg._optimistic = true;
+    renderAll(false);
+  }, OPTIMISTIC_CLEAR_MS);
+  try {
+    if (!atts.length) {
+      // 纯文字：一次 PUT 就走（sha 命中时连读都省了）
+      await api.appendMessage(day, serializableMsg(localMsg, []));
+    } else {
+      // 有附件：文字先发出去，别让大文件把消息卡在后面
+      if (localMsg.text && localMsg.text.trim()) {
+        try { await api.appendMessage(day, serializableMsg(localMsg, atts.filter((a) => a.path))); } catch {}
+      }
+      if (needUpload.length) {
+        renderAll(false);
+        await uploadAttachments(localMsg, needUpload);
+      }
+      await api.appendMessage(day, serializableMsg(localMsg, atts.filter((a) => a.path)));
+    }
+    if (localMsg._softTimer) { clearTimeout(localMsg._softTimer); localMsg._softTimer = null; }
+    localMsg._uploadProgress = '';
+    localMsg._pending = false;
+    localMsg._optimistic = false;
+    retryDelay = 3000;
+    mergeSentMessage(localMsg);
+    lastSerialized = null;
+    renderAll(true);
+    scheduleFlush(0);
+  } catch (err) {
+    if (localMsg._softTimer) { clearTimeout(localMsg._softTimer); localMsg._softTimer = null; }
+    localMsg._uploadProgress = '';
+    localMsg._pending = false;
+    localMsg._optimistic = false;
+    localMsg._waiting = true;
+    localMsg._failed = false;
+    localMsg._error = (err && err.message) || '网络异常';
+    upsertOutbox(localMsg);
+    renderAll(false);
+    scheduleFlush(retryDelay);
+    retryDelay = Math.min(30000, Math.round(retryDelay * 1.8));
+  } finally {
+    processingIds.delete(localMsg.id);
+  }
+}
+
+/** 网络恢复/定时器触发时，按顺序把队列里没发出去的发掉 */
+async function flushOutbox() {
+  if (flushing || !api || !me) return;
+  flushing = true;
+  try {
+    const list = readOutbox();
+    for (const e of list) {
+      if (!navigator.onLine) break;
+      const existing = pendingMessages.find((m) => m.id === e.id);
+      if (existing && existing._pending) continue;
+      if (existing) {
+        existing._failed = false;
+        existing._waiting = false;
+        await processMessage(existing);
+      }
+    }
+  } finally {
+    flushing = false;
+  }
+}
+
+function scheduleFlush(delay) {
+  if (!readOutbox().length) return;
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    flushOutbox();
+  }, Math.max(300, delay || 0));
+}
+
+/** 冷启动：把上次没发出去的消息恢复出来，继续排队自动发 */
+async function restoreOutbox() {
+  const list = readOutbox();
+  if (!list.length) return;
+  for (const e of list) {
+    if (pendingMessages.some((m) => m.id === e.id)) continue;
+    const atts = [];
+    for (let i = 0; i < (e.atts || []).length; i += 1) {
+      const a = e.atts[i] || {};
+      let file = null;
+      if (!a.path) {
+        try {
+          const blob = await getMedia(outboxBlobKey(e.id, i));
+          if (blob) file = new File([blob], a.name || 'file', { type: a.mime || blob.type || '' });
+        } catch {}
+      }
+      atts.push({
+        name: a.name, path: a.path, size: a.size, mime: a.mime, kind: a.kind,
+        _file: file, _localUrl: a.path ? (localUrls.get(a.path) || null) : null
+      });
+    }
+    pendingMessages.push({
+      id: e.id, author: e.author, text: e.text, time: e.time, reply: e.reply || null,
+      attachments: atts, _pending: false, _failed: false, _waiting: true
+    });
+  }
+  renderAll(true);
+  if (navigator.onLine) scheduleFlush(500);
 }
 
 function retryMessage(id) {
   const m = pendingMessages.find((x) => x.id === id);
   if (!m || m._pending) return;
-  m._failed = false;
-  m._pending = true;
-  m._error = null;
-  renderAll(false);
+  retryDelay = 3000;
   processMessage(m);
 }
+
+/** 网络一恢复就立刻补发 */
+function bindSendRecovery() {
+  window.addEventListener('online', () => {
+    retryDelay = 3000;
+    scheduleFlush(300);
+    loadMessages(false);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && readOutbox().length) scheduleFlush(600);
+  });
+}
+
+let pollBusy = false;
+let pollSlowUntil = 0;
+let pollSkip = 0;
 
 function startPolling() {
   stopPolling();
   pollTimer = setInterval(() => {
-    if (document.visibilityState === 'visible') {
-      maybeAutoPurge();
-      loadMessages(false);
+    if (document.visibilityState !== 'visible') return;
+    const now = Date.now();
+    // 弱网三件事：请求不叠加、慢请求后自动降速、发消息时先让路
+    if (pollBusy) return;
+    if (now < pollSlowUntil) return;
+    if (processingIds.size > 0) {
+      // 正在发消息：给它让带宽，拉取降到每 3 个周期一次
+      pollSkip += 1;
+      if (pollSkip % 3 !== 0) return;
     }
+    pollBusy = true;
+    const startedAt = now;
+    (async () => {
+      try {
+        await maybeAutoPurge();
+        await loadMessages(false);
+      } finally {
+        pollBusy = false;
+        // 一次拉取超过 4 秒，说明网很慢：暂停 3 个周期再试，避免把上行带宽占满
+        if (Date.now() - startedAt > 4000) {
+          pollSlowUntil = Date.now() + Math.max(6, settings.pollInterval || 5) * 3000;
+        }
+      }
+    })();
   }, Math.max(2, settings.pollInterval || 5) * 1000);
 }
 
@@ -2098,6 +2319,7 @@ async function init() {
   bindEmoji();
   bindDnd();
   bindSettings();
+  bindSendRecovery();
   const u = Session.getUsername(room.id);
   if (u) $('#username').value = u;
   const resumed = await resumeSession();
@@ -2105,6 +2327,8 @@ async function init() {
     const enrolled = await tryAutoEnroll();
     if (!enrolled) $('#authScreen').classList.remove('is-hidden');
   }
+  // 登录成功后再续发上次没发出去的消息
+  if (api && me) restoreOutbox();
 }
 
 init();

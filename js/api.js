@@ -1,5 +1,5 @@
-import { CONFIG, defaultRoom } from './config.js?v=20261207e';
-import { hashPassword, normalizeUser } from './chat.js?v=20261207e';
+import { CONFIG, defaultRoom } from './config.js?v=20261207g';
+import { hashPassword, normalizeUser } from './chat.js?v=20261207g';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -101,6 +101,27 @@ export function guessMime(path) {
  * 仓库访问基类：把「读/写/删除文件」抽象成一层，GitHub 与 Gitee 各自实现底层，
  * 上层账号、消息、附件、永久存放区的逻辑完全共用。
  */
+/* ===== 网络超时：弱网下让请求尽快失败并重试，而不是一直挂着 ===== */
+const READ_TIMEOUT = 20000;
+const WRITE_TIMEOUT = 90000;
+
+function isNetworkError(err) {
+  if (!err) return false;
+  const name = String(err.name || '');
+  const msg = String(err.message || '');
+  return name === 'AbortError' || name === 'TypeError'
+    || /Failed to fetch|NetworkError|network error|Load failed|aborted/i.test(msg);
+}
+
+function fetchWithTimeout(url, opts = {}, ms = READ_TIMEOUT) {
+  const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => {
+    try { ctrl.abort(); } catch {}
+  }, ms) : null;
+  const options = ctrl ? { ...opts, signal: ctrl.signal } : opts;
+  return fetch(url, options).finally(() => { if (timer) clearTimeout(timer); });
+}
+
 export class RepoAPI {
   constructor(token, room, branch) {
     const target = room || defaultRoom();
@@ -110,6 +131,9 @@ export class RepoAPI {
     this.owner = target.owner;
     this.repo = target.repo;
     this.branch = branch || target.branch || 'main';
+    this._shaCache = new Map();   // path -> 最新 sha，省掉“先读再写”的一次往返
+    this._dayCache = new Map();   // path -> 已解析的消息数组
+    this._writeChain = Promise.resolve();
   }
 
   // ===== 由子类实现的底层能力 =====
@@ -124,25 +148,51 @@ export class RepoAPI {
   async deleteFile() { throw new Error('未实现'); }
 
   // ===== 通用写入（带 sha 冲突重试）=====
-  async putFileSafe(path, base64Content, message) {
+  /**
+   * @param {{isNew?: boolean}} opts isNew 表示路径一定是新的（如附件按消息 id 存放），
+   *        这时可以先直接写，省掉一次 GET；写失败再回查 sha 重试。
+   */
+  async putFileSafe(path, base64Content, message, opts = {}) {
     let lastErr = null;
+    let knownSha = this._shaCache.get(path);
+    const isNew = !!opts.isNew;
     for (let attempt = 0; attempt < 4; attempt += 1) {
+      // 已知 sha（或确认是新文件）就直接写，省一次 GET
       let existing = null;
-      try { existing = await this.getFile(path); } catch {}
+      // 新文件先直接写；已知文件第一次仍要取 sha（保证覆盖写不失败）
+      if (!knownSha && (attempt > 0 || !isNew)) {
+        try { existing = await this.getFile(path); } catch {}
+      }
       try {
-        return await this.putFile(path, base64Content, message, existing ? existing.sha : undefined);
+        const res = await this.putFile(path, base64Content, message,
+          knownSha || (existing ? existing.sha : undefined));
+        this._rememberSha(path, res);
+        return res;
       } catch (err) {
         lastErr = err;
         const text = String((err && err.message) || '');
-        const retryable = err.status === 409 || err.status === 422 || /sha/i.test(text);
-        if (retryable && attempt < 3) {
-          await sleep(350 * (attempt + 1));
+        const retryable = err.status === 409 || err.status === 422 || /sha/i.test(text)
+          || (err.status === 400 && /已存在|exist/i.test(text));
+        if (retryable) {
+          knownSha = null;
+          this._shaCache.delete(path);
+          if (attempt < 3) { await sleep(300 * (attempt + 1)); continue; }
+        }
+        if (attempt < 2 && (isNetworkError(err) || (err.status >= 500))) {
+          await sleep(400 * (attempt + 1));
           continue;
         }
         throw err;
       }
     }
     throw lastErr;
+  }
+
+  /** 记住写回后的 sha，下一次追加不用再 GET */
+  _rememberSha(path, res) {
+    const sha = res && res.content && res.content.sha;
+    if (sha) this._shaCache.set(path, sha);
+    else this._shaCache.delete(path);
   }
 
   async removeFile(path) {
@@ -211,7 +261,7 @@ export class RepoAPI {
     if (hit) headers['If-None-Match'] = hit.etag;
     let res;
     try {
-      res = await fetch(url, { cache: 'no-store', headers });
+      res = await fetchWithTimeout(url, { cache: 'no-store', headers }, READ_TIMEOUT);
     } catch (err) {
       if (hit) return hit.value;   // 网络抖动时用上次结果兜底
       throw err;
@@ -254,27 +304,65 @@ export class RepoAPI {
     return all;
   }
 
+  /**
+   * 追加/更新一条消息（按 id 覆盖，方便“先发文字、后补附件”）。
+   * 弱网优化：sha 缓存命中时只发一次 PUT，省掉“先 GET 再 PUT”的往返。
+   */
   async appendMessage(day, msg) {
     const path = `${CONFIG.messagesDir}/${day}.json`;
     let lastErr = null;
+    let file = null;
+
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      let file = null;
-      try { file = await this.getFile(path); } catch {}
-      let arr = [];
-      if (file && file.text) {
-        try { const parsed = JSON.parse(file.text); if (Array.isArray(parsed)) arr = parsed; } catch {}
+      const cachedSha = this._shaCache.get(path);
+      if (!file && !cachedSha) {
+        try { file = await this.getFile(path); } catch {}
       }
-      if (!arr.some((m) => m && m.id === msg.id)) arr.push(msg);
-      const content = utf8ToBase64(JSON.stringify(arr, null, 2));
+      let arr = this._dayCache.get(path);
+      if ((!arr || attempt > 0) && file && file.text) {
+        arr = null;
+        try {
+          const parsed = JSON.parse(file.text);
+          if (Array.isArray(parsed)) arr = parsed;
+        } catch {}
+      }
+      if (!Array.isArray(arr)) arr = [];
+
+      const next = arr.slice();
+      const idx = next.findIndex((m) => m && m.id === msg.id);
+      if (idx >= 0) next[idx] = { ...next[idx], ...msg };
+      else next.push(msg);
+      const content = utf8ToBase64(JSON.stringify(next, null, 2));
+
       try {
-        await this.putFile(path, content, `chat: ${day} · ${msg.author}`, file ? file.sha : undefined);
+        const res = await this.putFile(path, content, `chat: ${day} · ${msg.author}`,
+          file ? file.sha : cachedSha);
+        this._dayCache.set(path, next);
+        this._rememberSha(path, res);
+        if (!this._shaCache.get(path) && res && res.content && res.content.sha) {
+          this._shaCache.set(path, res.content.sha);
+        }
         return;
       } catch (err) {
         lastErr = err;
         const text = String((err && err.message) || '');
         const retryable = err.status === 409 || err.status === 422 || /sha/i.test(text);
-        if (retryable && attempt < 3) {
-          await sleep(350 * (attempt + 1));
+        if (retryable) {
+          file = null;
+          this._shaCache.delete(path);
+          this._dayCache.delete(path);
+          if (attempt < 3) { await sleep(250 * (attempt + 1)); continue; }
+        }
+        if (this._shaCache.get(path) && attempt < 2) {
+          // 别人刚写过：清掉缓存重来一次
+          this._shaCache.delete(path);
+          this._dayCache.delete(path);
+          file = null;
+          await sleep(200);
+          continue;
+        }
+        if (attempt < 2 && (isNetworkError(err) || (err.status >= 500))) {
+          await sleep(500 * (attempt + 1));   // 弱网：快速重试，别让用户等
           continue;
         }
         throw err;
@@ -286,7 +374,7 @@ export class RepoAPI {
   async uploadMedia(messageId, file, safeName) {
     const path = `${CONFIG.mediaDir}/${messageId}/${safeName}`;
     const b64 = await fileToBase64(file);
-    await this.putFileSafe(path, b64, `media: ${safeName}`);
+    await this.putFileSafe(path, b64, `media: ${safeName}`, { isNew: true });
     return { path };
   }
 
@@ -320,7 +408,7 @@ export class RepoAPI {
 
   async uploadVaultFile(id, file, safeName) {
     const path = `${CONFIG.vaultDir}/${id}/${safeName}`;
-    await this.putFileSafe(path, await fileToBase64(file), `vault: ${safeName}`);
+    await this.putFileSafe(path, await fileToBase64(file), `vault: ${safeName}`, { isNew: true });
     return path;
   }
 
@@ -420,11 +508,12 @@ export class GitHubAPI extends RepoAPI {
   }
 
   async request(url, opts = {}) {
-    const res = await fetch(url, {
+    const method = String((opts && opts.method) || 'GET').toUpperCase();
+    const res = await fetchWithTimeout(url, {
       ...opts,
       cache: 'no-store',
       headers: this.headers({ Accept: 'application/vnd.github+json', ...(opts.headers || {}) })
-    });
+    }, method === 'GET' ? READ_TIMEOUT : WRITE_TIMEOUT);
     if (!res.ok) {
       let message = `请求失败 (${res.status})`;
       try {
@@ -491,10 +580,10 @@ export class GitHubAPI extends RepoAPI {
   }
 
   async getBlob(path) {
-    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+    const res = await fetchWithTimeout(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
       cache: 'no-store',
       headers: this.headers({ Accept: 'application/vnd.github.v3.raw' })
-    });
+    }, READ_TIMEOUT);
     if (!res.ok) {
       const err = new Error(`读取附件失败 (${res.status})`);
       err.status = res.status;
@@ -542,11 +631,12 @@ export class GiteeAPI extends RepoAPI {
   }
 
   async request(url, opts = {}) {
-    const res = await fetch(url, {
+    const method = String((opts && opts.method) || 'GET').toUpperCase();
+    const res = await fetchWithTimeout(url, {
       ...opts,
       cache: 'no-store',
       headers: this.headers({ Accept: 'application/json', ...(opts.headers || {}) })
-    });
+    }, method === 'GET' ? READ_TIMEOUT : WRITE_TIMEOUT);
     if (!res.ok) {
       let message = `请求失败 (${res.status})`;
       try {
@@ -595,10 +685,10 @@ export class GiteeAPI extends RepoAPI {
 
   // 只取 sha / 大小，不解析内容（大附件不必解码成字符串）
   async getFileMeta(path) {
-    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+    const res = await fetchWithTimeout(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
       cache: 'no-store',
       headers: this.headers({ Accept: 'application/json' })
-    });
+    }, READ_TIMEOUT);
     if (res.status === 404) return null;
     if (!res.ok) {
       const err = new Error(`读取文件失败 (${res.status})`);
@@ -636,10 +726,10 @@ export class GiteeAPI extends RepoAPI {
   async getBlob(path) {
     const meta = await this.getFileMeta(path);
     if (!meta || !meta.sha) throw new Error('附件不存在');
-    const res = await fetch(`${this.apiBase}/repos/${this.owner}/${this.repo}/git/blobs/${meta.sha}`, {
+    const res = await fetchWithTimeout(`${this.apiBase}/repos/${this.owner}/${this.repo}/git/blobs/${meta.sha}`, {
       cache: 'no-store',
       headers: this.headers({ Accept: 'application/json' })
-    });
+    }, READ_TIMEOUT);
     if (!res.ok) {
       const err = new Error(`读取附件失败 (${res.status})`);
       err.status = res.status;

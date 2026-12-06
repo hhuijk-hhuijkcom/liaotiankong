@@ -788,3 +788,7 @@ button { font-family: inherit; cursor: pointer; }
   max-height: 88vh;
 }
 .lightbox { touch-action: none; }
+
+/* ===== 弱网：排队重发状态 ===== */
+.msg-status.waiting { color: var(--text-soft); }
+.msg-status.waiting .retry-btn { margin-left: 6px; }
