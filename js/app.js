@@ -1,16 +1,16 @@
-﻿﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207d';
-import { createClient, fileToBase64 } from './api.js?v=20261207d';
-import { Session } from './store.js?v=20261207d';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207d';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207e';
+import { createClient, fileToBase64 } from './api.js?v=20261207e';
+import { Session } from './store.js?v=20261207e';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207e';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207d';
+} from './chat.js?v=20261207e';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207d';
+} from './media-store.js?v=20261207e';
 
 const $ = (s) => document.querySelector(s);
 

@@ -1,5 +1,5 @@
-﻿import { CONFIG, defaultRoom } from './config.js?v=20261207d';
-import { hashPassword, normalizeUser } from './chat.js?v=20261207d';
+import { CONFIG, defaultRoom } from './config.js?v=20261207e';
+import { hashPassword, normalizeUser } from './chat.js?v=20261207e';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -27,6 +27,57 @@ export async function fileToBase64(file) {
 }
 
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+
+/* ===== 读取缓存：ETag 条件请求 =====
+ * 同一份文件第二次读取时带 If-None-Match，服务端内容没变会返回 304，
+ * 直接复用内存里的上一份结果：省流量、省 API 配额，轮询也更快。
+ * 服务端不暴露 ETag 时（浏览器 CORS 未放行该头）自动退化为普通请求。 */
+const READ_CACHE_MAX = 60;             // 最多缓存 60 份
+const READ_CACHE_MAX_CHARS = 200000;   // 单份超过约 200KB 的不留在内存
+const readCache = new Map();
+
+function tooLargeToCache(value) {
+  if (!value) return false;
+  if (typeof value === 'string') return value.length > READ_CACHE_MAX_CHARS;
+  if (typeof value.text === 'string') return value.text.length > READ_CACHE_MAX_CHARS;
+  return false;
+}
+
+function readCacheGet(key) {
+  const hit = readCache.get(key);
+  if (!hit) return null;
+  // 命中后挪到队尾，队首即最久未使用
+  readCache.delete(key);
+  readCache.set(key, hit);
+  return hit;
+}
+
+function readCacheSet(key, etag, value) {
+  if (!etag || value === null || value === undefined) return;
+  if (tooLargeToCache(value)) return;
+  readCache.delete(key);
+  readCache.set(key, { etag, value });
+  while (readCache.size > READ_CACHE_MAX) {
+    readCache.delete(readCache.keys().next().value);
+  }
+}
+
+// 并发受限的 map：最多同时跑 limit 个任务，结果顺序与输入一致
+async function mapLimit(items, limit, worker) {
+  const list = Array.from(items || []);
+  const out = new Array(list.length);
+  let cursor = 0;
+  const runner = async () => {
+    while (cursor < list.length) {
+      const index = cursor;
+      cursor += 1;
+      out[index] = await worker(list[index], index);
+    }
+  };
+  const runners = Math.max(1, Math.min(limit || 1, list.length));
+  await Promise.all(Array.from({ length: runners }, runner));
+  return out;
+}
 
 const MIME_BY_EXT = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
@@ -150,6 +201,36 @@ export class RepoAPI {
     return rec;
   }
 
+  // ===== 统一读取：ETag 条件请求 + 内存复用 =====
+  // parse(res) 负责把响应体变成结果；结果连同 ETag 一起缓存，
+  // 下次内容未变时服务端只回 304，不再重复下载。
+  async fetchRead(url, accept, label, parse) {
+    const cacheKey = `${this.provider}:${this.owner}/${this.repo}@${this.branch}|${url}|${accept || ''}`;
+    const hit = readCacheGet(cacheKey);
+    const headers = this.headers(accept ? { Accept: accept } : {});
+    if (hit) headers['If-None-Match'] = hit.etag;
+    let res;
+    try {
+      res = await fetch(url, { cache: 'no-store', headers });
+    } catch (err) {
+      if (hit) return hit.value;   // 网络抖动时用上次结果兜底
+      throw err;
+    }
+    if (hit && res.status === 304) return hit.value;
+    if (res.status === 404) {
+      readCache.delete(cacheKey);
+      return null;
+    }
+    if (!res.ok) {
+      const err = new Error(`${label} (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    const value = await parse(res);
+    readCacheSet(cacheKey, res.headers.get('ETag'), value);
+    return value;
+  }
+
   // ===== 消息 =====
   async loadRecentMessages(days) {
     const files = await this.listDir(CONFIG.messagesDir);
@@ -158,9 +239,12 @@ export class RepoAPI {
       .map((f) => f.name)
       .sort();
     const recent = names.slice(-days);
+    // 最近几天并发读取（最多 3 个），单天失败不影响整体
+    const texts = await mapLimit(recent, 3, async (name) => {
+      try { return await this.getRawText(`${CONFIG.messagesDir}/${name}`); } catch { return null; }
+    });
     const all = [];
-    for (const name of recent) {
-      const text = await this.getRawText(`${CONFIG.messagesDir}/${name}`);
+    for (const text of texts) {
       if (!text) continue;
       try {
         const arr = JSON.parse(text);
@@ -373,49 +457,37 @@ export class GitHubAPI extends RepoAPI {
   }
 
   async listDir(path) {
-    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
-      cache: 'no-store',
-      headers: this.headers({ Accept: 'application/vnd.github+json' })
-    });
-    if (res.status === 404) return [];
-    if (!res.ok) {
-      const err = new Error(`读取目录失败 (${res.status})`);
-      err.status = res.status;
-      throw err;
-    }
-    const data = await res.json();
+    const data = await this.fetchRead(
+      `${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`,
+      'application/vnd.github+json',
+      '读取目录失败',
+      (res) => res.json()
+    );
     return Array.isArray(data) ? data : [];
   }
 
   async getFile(path) {
-    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
-      cache: 'no-store',
-      headers: this.headers({ Accept: 'application/vnd.github+json' })
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) {
-      const err = new Error(`读取文件失败 (${res.status})`);
-      err.status = res.status;
-      throw err;
-    }
-    const data = await res.json();
-    if (!data || data.type !== 'file') return null;
-    const text = data.content ? base64ToUtf8(data.content) : '';
-    return { sha: data.sha, text, size: data.size };
+    const file = await this.fetchRead(
+      `${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`,
+      'application/vnd.github+json',
+      '读取文件失败',
+      async (res) => {
+        const data = await res.json();
+        if (!data || data.type !== 'file') return null;
+        const text = data.content ? base64ToUtf8(data.content) : '';
+        return { sha: data.sha, text, size: data.size };
+      }
+    );
+    return file ? { ...file } : null;
   }
 
   async getRawText(path) {
-    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
-      cache: 'no-store',
-      headers: this.headers({ Accept: 'application/vnd.github.v3.raw' })
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) {
-      const err = new Error(`读取文件失败 (${res.status})`);
-      err.status = res.status;
-      throw err;
-    }
-    return res.text();
+    return this.fetchRead(
+      `${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`,
+      'application/vnd.github.v3.raw',
+      '读取文件失败',
+      (res) => res.text()
+    );
   }
 
   async getBlob(path) {
@@ -516,17 +588,7 @@ export class GiteeAPI extends RepoAPI {
     const url = clean
       ? `${this.contentsUrl(clean)}?ref=${encodeURIComponent(this.branch)}`
       : `${this.apiBase}/repos/${this.owner}/${this.repo}/contents/?ref=${encodeURIComponent(this.branch)}`;
-    const res = await fetch(url, {
-      cache: 'no-store',
-      headers: this.headers({ Accept: 'application/json' })
-    });
-    if (res.status === 404) return [];
-    if (!res.ok) {
-      const err = new Error(`读取目录失败 (${res.status})`);
-      err.status = res.status;
-      throw err;
-    }
-    const data = await res.json();
+    const data = await this.fetchRead(url, 'application/json', '读取目录失败', (res) => res.json());
     if (!Array.isArray(data)) return [];
     return data.filter((x) => x && !Array.isArray(x));
   }
@@ -548,21 +610,20 @@ export class GiteeAPI extends RepoAPI {
     return { sha: data.sha, size: data.size };
   }
 
+  // 一次请求同时拿到 sha 与内容（原来先取元信息再取内容要发两次）
   async getFile(path) {
-    const meta = await this.getFileMeta(path);
-    if (!meta) return null;
-    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
-      cache: 'no-store',
-      headers: this.headers({ Accept: 'application/json' })
-    });
-    if (!res.ok) {
-      const err = new Error(`读取文件失败 (${res.status})`);
-      err.status = res.status;
-      throw err;
-    }
-    const data = await res.json();
-    const text = data && data.content ? base64ToUtf8(data.content) : '';
-    return { sha: meta.sha, text, size: meta.size };
+    const file = await this.fetchRead(
+      `${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`,
+      'application/json',
+      '读取文件失败',
+      async (res) => {
+        const data = await res.json();
+        if (!data || Array.isArray(data) || data.type !== 'file') return null;
+        const text = data.content ? base64ToUtf8(data.content) : '';
+        return { sha: data.sha, text, size: data.size };
+      }
+    );
+    return file ? { ...file } : null;
   }
 
   async getRawText(path) {
