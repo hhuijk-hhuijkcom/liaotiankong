@@ -1,12 +1,16 @@
-﻿﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261206d';
-import { createClient, fileToBase64 } from './api.js?v=20261206d';
-import { Session } from './store.js?v=20261206d';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261206d';
+﻿﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207a';
+import { createClient, fileToBase64 } from './api.js?v=20261207a';
+import { Session } from './store.js?v=20261207a';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207a';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261206d';
+} from './chat.js?v=20261207a';
+import {
+  putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
+  mediaStats, listKeys, requestPersistence
+} from './media-store.js?v=20261207a';
 
 const $ = (s) => document.querySelector(s);
 
@@ -23,7 +27,9 @@ let pollTimer = null;
 let lastSerialized = null;
 let serverMessages = [];
 let pendingMessages = [];
-const mediaCache = new Map();
+const mediaCache = new Map();          // 内存里的 blob URL（本次会话）
+const localUrls = new Map();           // path -> 本机 blob URL（自己上传 / 已缓存）
+const queuedPaths = new Set();         // 正在下载的 path，避免重复请求
 let toastTimer = null;
 let settings = loadSettings();
 let replyTarget = null;
@@ -302,6 +308,29 @@ async function maybeAutoPurge() {
   }
 }
 
+const MSG_CACHE_PREFIX = 'openchat_msgs::';
+
+function saveMsgCache(msgs) {
+  try {
+    const slim = msgs.slice(-400).map((m) => ({
+      id: m.id, author: m.author, text: m.text, time: m.time, reply: m.reply || null,
+      attachments: (m.attachments || []).map((a) => ({
+        name: a.name, path: a.path, size: a.size, mime: a.mime, kind: a.kind
+      }))
+    }));
+    localStorage.setItem(MSG_CACHE_PREFIX + room.id, JSON.stringify({ t: Date.now(), msgs: slim }));
+  } catch {}
+}
+
+function readMsgCache() {
+  try {
+    const raw = localStorage.getItem(MSG_CACHE_PREFIX + room.id);
+    if (!raw) return [];
+    const data = JSON.parse(raw);
+    return Array.isArray(data && data.msgs) ? data.msgs : [];
+  } catch { return []; }
+}
+
 async function loadMessages(scrollBottom) {
   if (!api || !me) return;
   try {
@@ -312,6 +341,7 @@ async function loadMessages(scrollBottom) {
     const changed = serialized !== lastSerialized;
     lastSerialized = serialized;
     serverMessages = merged;
+    saveMsgCache(merged);
     const serverIds = new Set(merged.map((m) => m.id));
     let pruned = false;
     pendingMessages = pendingMessages.filter((p) => {
@@ -322,6 +352,15 @@ async function loadMessages(scrollBottom) {
     setConn('online');
   } catch (err) {
     setConn('offline');
+    if (!serverMessages.length) {
+      const cached = readMsgCache();
+      if (cached.length) {
+        serverMessages = cached;
+        renderAll(true);
+        showToast('网络不可用，先显示本机缓存的历史记录', 'info');
+        return;
+      }
+    }
     if (scrollBottom) showToast('加载失败：' + err.message, 'error');
   }
 }
@@ -333,10 +372,13 @@ function renderAll(scrollBottom) {
 
 function cleanupMsgUrls(m) {
   for (const a of (m.attachments || [])) {
-    if (a && a._localUrl && String(a._localUrl).startsWith('blob:')) {
+    if (!a) continue;
+    const kept = a.path && localUrls.get(a.path);
+    // 自己上传 / 已缓存的文件继续用本机 blob，不要回收
+    if (!kept && a._localUrl && String(a._localUrl).startsWith('blob:')) {
       try { URL.revokeObjectURL(a._localUrl); } catch {}
     }
-    if (a) a._localUrl = null;
+    a._localUrl = null;
   }
 }
 
@@ -396,14 +438,29 @@ function renderMessage(m) {
     if (mediaAtts.length) {
       let inner = '';
       for (const a of mediaAtts) {
-        if (a._localUrl) {
+        const local = a._localUrl || (a.path ? localUrls.get(a.path) : '');
+        if (local) {
           if (a.kind === 'video') {
-            inner += `<div class="attach-media"><video src="${escapeHtml(a._localUrl)}" controls preload="metadata"></video></div>`;
+            inner += `<div class="attach-media is-cached" data-local-src="${escapeHtml(local)}" data-media-kind="video">`
+              + `<video src="${escapeHtml(local)}" controls playsinline webkit-playsinline preload="metadata"></video>`
+              + `<span class="media-badge">本机</span></div>`;
           } else {
-            inner += `<div class="attach-media" data-local-src="${escapeHtml(a._localUrl)}" data-media-kind="image"><img src="${escapeHtml(a._localUrl)}" alt="图片" loading="lazy"></div>`;
+            inner += `<div class="attach-media" data-local-src="${escapeHtml(local)}" data-media-kind="image"><img src="${escapeHtml(local)}" alt="图片" loading="lazy"></div>`;
           }
         } else if (a.path) {
-          inner += `<div class="attach-media" data-media-path="${escapeHtml(a.path)}" data-media-kind="${escapeHtml(a.kind)}"><div class="media-loading"><span class="spinner"></span>加载中</div></div>`;
+          if (a.kind === 'video') {
+            inner += `<div class="attach-media video-pending" data-media-path="${escapeHtml(a.path)}" data-media-kind="video" data-media-name="${escapeHtml(a.name || '视频')}" data-media-size="${a.size || 0}">`
+              + `<div class="video-card">`
+              + `<div class="vc-icon">🎬</div>`
+              + `<div class="vc-meta"><div class="vc-name">${escapeHtml(a.name || '视频')}</div>`
+              + `<div class="vc-sub">${formatBytes(a.size)} · 未缓存</div></div>`
+              + `<div class="vc-actions">`
+              + `<button type="button" class="vc-btn primary" data-video-cache="1">缓存到本机</button>`
+              + `<button type="button" class="vc-btn" data-video-play="1">在线播放</button>`
+              + `</div></div></div>`;
+          } else {
+            inner += `<div class="attach-media" data-media-path="${escapeHtml(a.path)}" data-media-kind="image"><div class="media-loading"><span class="spinner"></span>加载中</div></div>`;
+          }
         }
       }
       attHtml += `<div class="attachments grid">${inner}</div>`;
@@ -495,15 +552,54 @@ function scheduleDownload(task) {
   });
 }
 
-async function loadMedia(path) {
-  if (settings.cacheEnabled && mediaCache.has(path)) return mediaCache.get(path);
+function mediaKeyOf(path) {
+  return `${room.id}::${path}`;
+}
+
+/** 把 blob 留在本机：既进 IndexedDB（持久），也进 localUrls（本次会话直出） */
+async function keepLocal(path, blob) {
+  if (!path || !blob) return '';
+  const key = mediaKeyOf(path);
+  let url = localUrls.get(path);
+  if (!url) {
+    url = URL.createObjectURL(blob);
+    localUrls.set(path, url);
+  }
+  putMedia(key, blob, { room: room.id, path, type: blob.type }).catch(() => {});
+  return url;
+}
+
+/** 取附件 URL：本机缓存 -> 内存 -> 服务器 */
+async function loadMedia(path, opts = {}) {
+  const persist = opts.persist !== false;
+  if (localUrls.has(path)) return localUrls.get(path);
+
+  if (settings.cacheEnabled) {
+    const blob = await getMedia(mediaKeyOf(path));
+    if (blob) return keepLocal(path, blob);
+  }
+  if (mediaCache.has(path)) return mediaCache.get(path);
+
   const url = await scheduleDownload(async () => {
     const blob = await api.getBlob(path);
+    if (persist && settings.cacheEnabled) {
+      await putMedia(mediaKeyOf(path), blob, { room: room.id, path, type: blob.type }).catch(() => {});
+    }
     return URL.createObjectURL(blob);
   });
+
+  if (localUrls.has(path)) return localUrls.get(path);
   const old = mediaCache.get(path);
   if (old && old !== url) { try { URL.revokeObjectURL(old); } catch {} }
   mediaCache.set(path, url);
+  // 内存里最多留 80 个，避免长列表把内存吃满
+  if (mediaCache.size > 80) {
+    const firstKey = mediaCache.keys().next().value;
+    if (firstKey && !localUrls.has(firstKey)) {
+      try { URL.revokeObjectURL(mediaCache.get(firstKey)); } catch {}
+      mediaCache.delete(firstKey);
+    }
+  }
   return url;
 }
 
@@ -511,7 +607,7 @@ function hydrateAvatars(box) {
   box.querySelectorAll('[data-avatar-path]:not([data-hydrated])').forEach((el) => {
     el.setAttribute('data-hydrated', '1');
     const path = el.getAttribute('data-avatar-path');
-    loadMedia(path).then((url) => {
+    loadMedia(path, { persist: false }).then((url) => {
       const img = document.createElement('img');
       img.src = url;
       img.alt = '';
@@ -522,25 +618,70 @@ function hydrateAvatars(box) {
   });
 }
 
+function mountVideo(el, url, cached) {
+  el.innerHTML = `<video src="${escapeHtml(url)}" controls playsinline webkit-playsinline preload="metadata"></video>`
+    + (cached ? '<span class="media-badge">本机</span>' : '');
+  el.classList.toggle('is-cached', !!cached);
+  el.removeAttribute('data-media-path');
+}
+
+/** 视频：先问用户，缓存还是只在线看 */
+function bindVideoCard(el) {
+  const path = el.getAttribute('data-media-path');
+  const size = parseInt(el.getAttribute('data-media-size') || '0', 10);
+  const name = el.getAttribute('data-media-name') || '视频';
+  const cacheBtn = el.querySelector('[data-video-cache]');
+  const playBtn = el.querySelector('[data-video-play]');
+  if (!path) return;
+
+  const run = async (cache) => {
+    if (el.getAttribute('data-busy')) return;
+    el.setAttribute('data-busy', '1');
+    const card = el.querySelector('.video-card');
+    if (card) card.classList.add('is-loading');
+    try {
+      const blob = await scheduleDownload(async () => api.getBlob(path));
+      if (cache) {
+        await putMedia(mediaKeyOf(path), blob, { room: room.id, path, type: blob.type });
+        const url = await keepLocal(path, blob);
+        mountVideo(el, url, true);
+        showToast(`「${name}」已缓存到本机，之后不用再下载`, 'success');
+        refreshCacheStats();
+      } else {
+        const url = URL.createObjectURL(blob);
+        if (!localUrls.has(path)) mediaCache.set(path, url);
+        mountVideo(el, url, false);
+      }
+    } catch (err) {
+      if (card) card.classList.remove('is-loading');
+      el.removeAttribute('data-busy');
+      showToast('视频加载失败：' + (err && err.message ? err.message : '网络错误'), 'error');
+      return;
+    }
+    el.removeAttribute('data-busy');
+  };
+
+  if (cacheBtn) cacheBtn.addEventListener('click', (e) => { e.stopPropagation(); run(true); });
+  if (playBtn) playBtn.addEventListener('click', (e) => { e.stopPropagation(); run(false); });
+
+  if (settings.videoAutoCache && size <= 60 * 1024 * 1024) run(true);
+}
+
 function hydrateMedia(box) {
   box.querySelectorAll('[data-media-path]:not([data-hydrated])').forEach((el) => {
     el.setAttribute('data-hydrated', '1');
     const path = el.getAttribute('data-media-path');
     const kind = el.getAttribute('data-media-kind');
+    if (kind === 'video') { bindVideoCard(el); return; }
+
     const load = async () => {
       try {
         const url = await loadMedia(path);
         el.innerHTML = '';
-        if (kind === 'video') {
-          const v = document.createElement('video');
-          v.src = url; v.controls = true; v.preload = 'metadata';
-          el.appendChild(v);
-        } else {
-          const img = document.createElement('img');
-          img.src = url; img.alt = '图片'; img.loading = 'lazy';
-          el.appendChild(img);
-          el.addEventListener('click', () => openLightbox(url, kind));
-        }
+        const img = document.createElement('img');
+        img.src = url; img.alt = '图片'; img.loading = 'lazy';
+        el.appendChild(img);
+        el.addEventListener('click', () => openLightbox(url, kind));
       } catch {
         el.innerHTML = '<div class="media-loading">加载失败</div>';
       }
@@ -548,7 +689,7 @@ function hydrateMedia(box) {
     if (settings.autoLoadMedia) {
       load();
     } else {
-      el.innerHTML = '<button type="button" class="media-load-btn">点击加载图片/视频</button>';
+      el.innerHTML = '<button type="button" class="media-load-btn">点击加载图片</button>';
       const btn = el.querySelector('.media-load-btn');
       if (btn) btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -560,6 +701,8 @@ function hydrateMedia(box) {
   box.querySelectorAll('[data-local-src]:not([data-hydrated])').forEach((el) => {
     el.setAttribute('data-hydrated', '1');
     const src = el.getAttribute('data-local-src');
+    const kind = el.getAttribute('data-media-kind') || 'image';
+    if (kind === 'video') return;      // 视频用自己的控件，别抢点击
     el.addEventListener('click', () => openLightbox(src, 'image'));
   });
   box.querySelectorAll('[data-download-path]:not([data-hydrated])').forEach((el) => {
@@ -613,9 +756,13 @@ function addFiles(files) {
       showToast(`「${f.name}」超过 ${formatBytes(roomMaxFileSize(room))} 限制`, 'error');
       continue;
     }
-    const isMedia = f.type.startsWith('image/') || f.type.startsWith('video/');
+    const kind = kindOf(f.type, f.name);
+    const isMedia = kind === 'image' || kind === 'video';
     const url = isMedia ? URL.createObjectURL(f) : null;
-    pendingFiles.push({ file: f, url, kind: kindOf(f.type, f.name) });
+    pendingFiles.push({ file: f, url, kind });
+    if (kind === 'video') {
+      showToast('视频发送成功后本机直接可看，对方可自行决定是否缓存', 'info');
+    }
   }
   renderPreviews();
 }
@@ -736,6 +883,8 @@ async function processMessage(localMsg) {
         const safe = safeFileName(a.name);
         await api.uploadMedia(localMsg.id, a._file, safe);
         a.path = `${CONFIG.mediaDir}/${localMsg.id}/${safe}`;
+        // 关键：自己刚上传的文件直接留在本机，渲染时不必再从仓库下一遍
+        a._localUrl = await keepLocal(a.path, a._file);
       }
       serverAtts.push({ name: a.name, path: a.path, size: a.size, mime: a.mime, kind: a.kind });
     }
@@ -906,18 +1055,32 @@ function renderSettingsForm() {
   set('#setDays', settings.recentDays);
   const am = $('#setAutoMedia'); if (am) am.checked = !!settings.autoLoadMedia;
   const ce = $('#setCache'); if (ce) ce.checked = !!settings.cacheEnabled;
-  const cnt = $('#cacheCount'); if (cnt) cnt.textContent = String(mediaCache.size);
+  const vc = $('#setVideoCache'); if (vc) vc.checked = !!settings.videoAutoCache;
+  refreshCacheStats();
+}
+
+/** 刷新“本机缓存 N 个文件 / X MB” */
+async function refreshCacheStats() {
+  const cnt = $('#cacheCount');
+  const sizeEl = $('#cacheSize');
+  if (!cnt && !sizeEl) return;
+  const stats = await mediaStats();
+  if (cnt) cnt.textContent = String(stats.count);
+  if (sizeEl) sizeEl.textContent = formatBytes(stats.bytes);
 }
 
 function openSettings() { renderSettingsForm(); const m = $('#settingsModal'); if (m) m.classList.remove('is-hidden'); }
 function closeSettings() { const m = $('#settingsModal'); if (m) m.classList.add('is-hidden'); }
 
-function clearMediaCache() {
+async function clearMediaCache() {
   for (const url of mediaCache.values()) { try { URL.revokeObjectURL(url); } catch {} }
   mediaCache.clear();
-  const cnt = $('#cacheCount'); if (cnt) cnt.textContent = '0';
+  for (const url of localUrls.values()) { try { URL.revokeObjectURL(url); } catch {} }
+  localUrls.clear();
+  try { await clearMedia(); } catch {}
+  await refreshCacheStats();
   if (api && me) { lastSerialized = null; renderAll(false); }
-  showToast('已清空附件缓存', 'success');
+  showToast('已清空本机缓存', 'success');
 }
 
 function applySettings(next) {
@@ -938,7 +1101,8 @@ function bindSettings() {
       pollInterval: $('#setPoll').value,
       recentDays: $('#setDays').value,
       autoLoadMedia: $('#setAutoMedia').checked,
-      cacheEnabled: $('#setCache').checked
+      cacheEnabled: $('#setCache').checked,
+      videoAutoCache: $('#setVideoCache') ? $('#setVideoCache').checked : settings.videoAutoCache
     });
     closeSettings();
     showToast('设置已保存', 'success');
@@ -949,6 +1113,7 @@ function bindSettings() {
     $('#setDays').value = DEFAULT_SETTINGS.recentDays;
     $('#setAutoMedia').checked = DEFAULT_SETTINGS.autoLoadMedia;
     $('#setCache').checked = DEFAULT_SETTINGS.cacheEnabled;
+    if ($('#setVideoCache')) $('#setVideoCache').checked = DEFAULT_SETTINGS.videoAutoCache;
     showToast('已恢复默认值（点“保存设置”生效）', 'info');
   });
   const clearBtn = $('#clearCacheBtn');
@@ -1691,6 +1856,7 @@ function bindApp() {
 
 async function init() {
   initTheme();
+  requestPersistence().catch(() => {});
   document.title = `hhuijk开放 · ${room.name}`;
   const roomLabel = $('#roomLabel');
   if (roomLabel) roomLabel.textContent = room.name;
