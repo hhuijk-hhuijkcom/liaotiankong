@@ -1,0 +1,35 @@
+name: Cleanup Gitee chats
+
+on:
+  schedule:
+    # 每小时第 5 分钟（北京时间整点后 5 分），避开整点拥堵
+    - cron: '5 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: cleanup-gitee-chats
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 清空上一小时之前的聊天记录与附件
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: python3 deploy/cleanup-chats.py
+
+      - name: 心跳（每月一次提交，防止 60 天无活动被停用）
+        if: github.event_name == 'schedule'
+        run: |
+          if [ "$(date +%d)" = "01" ]; then
+            date -u +"%Y-%m-%dT%H:%M:%SZ" > deploy/last-cleanup.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add deploy/last-cleanup.txt
+            git commit -m "chore: heartbeat" || true
+            git push || true
+          fi
