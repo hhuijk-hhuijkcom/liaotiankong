@@ -1,5 +1,5 @@
-﻿﻿import { CONFIG, defaultRoom } from './config.js?v=20261205u';
-import { hashPassword, normalizeUser } from './chat.js?v=20261205u';
+﻿import { CONFIG, defaultRoom } from './config.js?v=20261206a';
+import { hashPassword, normalizeUser } from './chat.js?v=20261206a';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -28,14 +28,300 @@ export async function fileToBase64(file) {
 
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
-export class GitHubAPI {
-  constructor(token, owner, repo, branch) {
+const MIME_BY_EXT = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', avif: 'image/avif',
+  ico: 'image/x-icon', heic: 'image/heic',
+  mp4: 'video/mp4', webm: 'video/webm', ogg: 'video/ogg', mov: 'video/quicktime',
+  m4v: 'video/x-m4v', mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg', wav: 'audio/wav', flac: 'audio/flac', aac: 'audio/aac',
+  m4a: 'audio/mp4', opus: 'audio/opus',
+  pdf: 'application/pdf', txt: 'text/plain;charset=utf-8', md: 'text/markdown;charset=utf-8',
+  json: 'application/json', zip: 'application/zip', rar: 'application/vnd.rar',
+  '7z': 'application/x-7z-compressed'
+};
+
+export function guessMime(path) {
+  const ext = (String(path || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || '';
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+/**
+ * 仓库访问基类：把「读/写/删除文件」抽象成一层，GitHub 与 Gitee 各自实现底层，
+ * 上层账号、消息、附件、永久存放区的逻辑完全共用。
+ */
+export class RepoAPI {
+  constructor(token, room, branch) {
+    const target = room || defaultRoom();
     this.token = token;
-    this.owner = owner || CONFIG.owner;
-    this.repo = repo || defaultRoom().repo;
-    this.branch = branch || CONFIG.branch;
+    this.room = target;
+    this.provider = target.provider || 'github';
+    this.owner = target.owner;
+    this.repo = target.repo;
+    this.branch = branch || target.branch || 'main';
   }
 
+  // ===== 由子类实现的底层能力 =====
+  async getUser() { throw new Error('未实现'); }
+  async getTokenScopes() { return []; }
+  async getRepo() { throw new Error('未实现'); }
+  async listDir() { return []; }
+  async getFile() { return null; }
+  async getRawText() { return null; }
+  async getBlob() { throw new Error('未实现'); }
+  async putFile() { throw new Error('未实现'); }
+  async deleteFile() { throw new Error('未实现'); }
+
+  // ===== 通用写入（带 sha 冲突重试）=====
+  async putFileSafe(path, base64Content, message) {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let existing = null;
+      try { existing = await this.getFile(path); } catch {}
+      try {
+        return await this.putFile(path, base64Content, message, existing ? existing.sha : undefined);
+      } catch (err) {
+        lastErr = err;
+        const text = String((err && err.message) || '');
+        const retryable = err.status === 409 || err.status === 422 || /sha/i.test(text);
+        if (retryable && attempt < 3) {
+          await sleep(350 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr;
+  }
+
+  async removeFile(path) {
+    if (!path) return;
+    try {
+      const file = await this.getFile(path);
+      if (file) await this.deleteFile(path, `remove: ${path.split('/').pop()}`, file.sha);
+    } catch {}
+  }
+
+  // ===== 账号 =====
+  async loadUsers() {
+    const file = await this.getFile(CONFIG.usersFile);
+    if (!file || !file.text) return [];
+    try {
+      const arr = JSON.parse(file.text);
+      return Array.isArray(arr) ? arr.map(normalizeUser).filter(Boolean) : [];
+    } catch { return []; }
+  }
+
+  async saveUsers(users) {
+    const content = utf8ToBase64(JSON.stringify(users, null, 2));
+    await this.putFileSafe(CONFIG.usersFile, content, `accounts: update (${users.length})`);
+  }
+
+  async updateUser(username, patch) {
+    const users = await this.loadUsers();
+    const rec = users.find((u) => u.username.toLowerCase() === String(username).toLowerCase());
+    if (!rec) throw new Error('用户不存在');
+    Object.assign(rec, patch || {});
+    await this.saveUsers(users);
+    return rec;
+  }
+
+  async register(username, password) {
+    const users = await this.loadUsers();
+    if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      throw new Error('该用户名已被注册');
+    }
+    const passwordHash = await hashPassword(password, CONFIG.passwordSalt);
+    users.push({ username, passwordHash, token: this.token, createdAt: new Date().toISOString() });
+    await this.saveUsers(users);
+    return { username };
+  }
+
+  async login(username, password) {
+    const users = await this.loadUsers();
+    const rec = users.find((u) => u.username.toLowerCase() === String(username).toLowerCase());
+    if (!rec) throw new Error('用户不存在，请先注册');
+    const hash = await hashPassword(password, CONFIG.passwordSalt);
+    if (hash !== rec.passwordHash) throw new Error('用户名或密码不正确');
+    if (this.token && rec.token !== this.token) {
+      rec.token = this.token;
+      try { await this.saveUsers(users); } catch {}
+    }
+    return rec;
+  }
+
+  // ===== 消息 =====
+  async loadRecentMessages(days) {
+    const files = await this.listDir(CONFIG.messagesDir);
+    const names = files
+      .filter((f) => f.type === 'file' && f.name.endsWith('.json'))
+      .map((f) => f.name)
+      .sort();
+    const recent = names.slice(-days);
+    const all = [];
+    for (const name of recent) {
+      const text = await this.getRawText(`${CONFIG.messagesDir}/${name}`);
+      if (!text) continue;
+      try {
+        const arr = JSON.parse(text);
+        if (Array.isArray(arr)) all.push(...arr);
+      } catch {}
+    }
+    return all;
+  }
+
+  async appendMessage(day, msg) {
+    const path = `${CONFIG.messagesDir}/${day}.json`;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let file = null;
+      try { file = await this.getFile(path); } catch {}
+      let arr = [];
+      if (file && file.text) {
+        try { const parsed = JSON.parse(file.text); if (Array.isArray(parsed)) arr = parsed; } catch {}
+      }
+      if (!arr.some((m) => m && m.id === msg.id)) arr.push(msg);
+      const content = utf8ToBase64(JSON.stringify(arr, null, 2));
+      try {
+        await this.putFile(path, content, `chat: ${day} · ${msg.author}`, file ? file.sha : undefined);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const text = String((err && err.message) || '');
+        const retryable = err.status === 409 || err.status === 422 || /sha/i.test(text);
+        if (retryable && attempt < 3) {
+          await sleep(350 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr;
+  }
+
+  async uploadMedia(messageId, file, safeName) {
+    const path = `${CONFIG.mediaDir}/${messageId}/${safeName}`;
+    const b64 = await fileToBase64(file);
+    await this.putFileSafe(path, b64, `media: ${safeName}`);
+    return { path };
+  }
+
+  async uploadAvatar(fileName, blob) {
+    const path = `${CONFIG.avatarsDir}/${fileName}`;
+    await this.putFileSafe(path, await fileToBase64(blob), `avatar: ${fileName}`);
+    return path;
+  }
+
+  // ===== 永久存放：独立在 vault/ 下，不受聊天清理影响 =====
+  async loadVault() {
+    const file = await this.getFile(CONFIG.vaultFile);
+    if (!file || !file.text) return { categories: [], items: [] };
+    try {
+      const parsed = JSON.parse(file.text);
+      return {
+        categories: Array.isArray(parsed && parsed.categories) ? parsed.categories : [],
+        items: Array.isArray(parsed && parsed.items) ? parsed.items : []
+      };
+    } catch { return { categories: [], items: [] }; }
+  }
+
+  async saveVault(vault) {
+    const payload = {
+      categories: Array.isArray(vault && vault.categories) ? vault.categories : [],
+      items: Array.isArray(vault && vault.items) ? vault.items : []
+    };
+    const content = utf8ToBase64(JSON.stringify(payload, null, 2));
+    await this.putFileSafe(CONFIG.vaultFile, content, `vault: update (${payload.items.length})`);
+  }
+
+  async uploadVaultFile(id, file, safeName) {
+    const path = `${CONFIG.vaultDir}/${id}/${safeName}`;
+    await this.putFileSafe(path, await fileToBase64(file), `vault: ${safeName}`);
+    return path;
+  }
+
+  // Git 不能提交空目录：新建文件夹时写入一个名为 1 的空白文件占位
+  async createVaultFolder(categoryId, folderId) {
+    const path = `${CONFIG.vaultFoldersDir}/${categoryId}/${folderId}/1`;
+    await this.putFileSafe(path, '', `vault: folder ${categoryId}/${folderId}`);
+    return path;
+  }
+
+  // ===== 定时清空聊天（保留账号与 vault 永久文件）=====
+  // cutoffIso 为空则清空全部；否则只删除该时间点之前的消息及其附件
+  async purgeChats(cutoffIso) {
+    const cutoff = cutoffIso ? new Date(cutoffIso) : null;
+    const stat = { messages: 0, files: 0, media: 0 };
+    const files = await this.listDir(CONFIG.messagesDir);
+    const jsonFiles = files.filter((f) => f.type === 'file' && f.name.endsWith('.json'));
+    const keptIds = new Set();
+    const removedIds = new Set();
+
+    for (const f of jsonFiles) {
+      const path = `${CONFIG.messagesDir}/${f.name}`;
+      if (!cutoff) {
+        try { await this.deleteFile(path, `cleanup: reset ${f.name}`, f.sha); stat.files += 1; } catch {}
+        continue;
+      }
+      let arr = [];
+      try {
+        const text = await this.getRawText(path);
+        const parsed = JSON.parse(text || '[]');
+        if (Array.isArray(parsed)) arr = parsed;
+      } catch { continue; }
+      const keep = [];
+      for (const m of arr) {
+        const t = m && m.time ? new Date(m.time) : null;
+        const expired = !t || Number.isNaN(t.getTime()) || t < cutoff;
+        if (expired) {
+          stat.messages += 1;
+          if (m && m.id) removedIds.add(m.id);
+        } else {
+          keep.push(m);
+          if (m && m.id) keptIds.add(m.id);
+        }
+      }
+      if (keep.length === arr.length) continue;
+      if (!keep.length) {
+        try { await this.deleteFile(path, `cleanup: reset ${f.name}`, f.sha); stat.files += 1; } catch {}
+        continue;
+      }
+      try {
+        await this.putFileSafe(path, utf8ToBase64(JSON.stringify(keep, null, 2)), `cleanup: trim ${f.name}`);
+        stat.files += 1;
+      } catch {}
+    }
+
+    if (!cutoff) {
+      stat.media = await this.deleteTree(CONFIG.mediaDir);
+    } else {
+      for (const id of removedIds) {
+        if (keptIds.has(id)) continue;
+        stat.media += await this.deleteTree(`${CONFIG.mediaDir}/${id}`);
+      }
+    }
+    return stat;
+  }
+
+  async deleteTree(path) {
+    let count = 0;
+    let items = [];
+    try { items = await this.listDir(path); } catch { return 0; }
+    for (const item of items) {
+      if (item.type === 'dir') {
+        count += await this.deleteTree(item.path || `${path}/${item.name}`);
+      } else {
+        try {
+          await this.deleteFile(item.path || `${path}/${item.name}`, `cleanup: ${item.name}`, item.sha);
+          count += 1;
+        } catch {}
+      }
+    }
+    return count;
+  }
+}
+
+export class GitHubAPI extends RepoAPI {
   headers(extra) {
     return {
       Authorization: `Bearer ${this.token}`,
@@ -156,27 +442,6 @@ export class GitHubAPI {
     return res.json();
   }
 
-  async putFileSafe(path, base64Content, message) {
-    let lastErr = null;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      let existing = null;
-      try { existing = await this.getFile(path); } catch {}
-      try {
-        return await this.putFile(path, base64Content, message, existing ? existing.sha : undefined);
-      } catch (err) {
-        lastErr = err;
-        const text = String((err && err.message) || '');
-        const retryable = err.status === 409 || err.status === 422 || /sha/i.test(text);
-        if (retryable && attempt < 3) {
-          await sleep(350 * (attempt + 1));
-          continue;
-        }
-        throw err;
-      }
-    }
-    throw lastErr;
-  }
-
   async deleteFile(path, message, sha) {
     await this.request(this.contentsUrl(path), {
       method: 'DELETE',
@@ -184,156 +449,177 @@ export class GitHubAPI {
       body: JSON.stringify({ message, sha, branch: this.branch })
     });
   }
+}
 
-  async loadUsers() {
-    const file = await this.getFile(CONFIG.usersFile);
-    if (!file || !file.text) return [];
-    try {
-      const arr = JSON.parse(file.text);
-      return Array.isArray(arr) ? arr.map(normalizeUser).filter(Boolean) : [];
-    } catch { return []; }
+export class GiteeAPI extends RepoAPI {
+  constructor(token, room, branch) {
+    super(token, room || defaultRoom(), branch);
+    this.apiBase = 'https://gitee.com/api/v5';
   }
 
-  async saveUsers(users) {
-    const content = utf8ToBase64(JSON.stringify(users, null, 2));
-    await this.putFileSafe(CONFIG.usersFile, content, `accounts: update (${users.length})`);
-  }
-
-  async updateUser(username, patch) {
-    const users = await this.loadUsers();
-    const rec = users.find((u) => u.username.toLowerCase() === String(username).toLowerCase());
-    if (!rec) throw new Error('用户不存在');
-    Object.assign(rec, patch || {});
-    await this.saveUsers(users);
-    return rec;
-  }
-
-  async register(username, password) {
-    const users = await this.loadUsers();
-    if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
-      throw new Error('该用户名已被注册');
-    }
-    const passwordHash = await hashPassword(password, CONFIG.passwordSalt);
-    users.push({ username, passwordHash, token: this.token, createdAt: new Date().toISOString() });
-    await this.saveUsers(users);
-    return { username };
-  }
-
-  async login(username, password) {
-    const users = await this.loadUsers();
-    const rec = users.find((u) => u.username.toLowerCase() === username.toLowerCase());
-    if (!rec) throw new Error('用户不存在，请先注册');
-    const hash = await hashPassword(password, CONFIG.passwordSalt);
-    if (hash !== rec.passwordHash) throw new Error('用户名或密码不正确');
-    if (this.token && rec.token !== this.token) {
-      rec.token = this.token;
-      try { await this.saveUsers(users); } catch {}
-    }
-    return rec;
-  }
-
-  async loadRecentMessages(days) {
-    const files = await this.listDir(CONFIG.messagesDir);
-    const names = files
-      .filter((f) => f.type === 'file' && f.name.endsWith('.json'))
-      .map((f) => f.name)
-      .sort();
-    const recent = names.slice(-days);
-    const all = [];
-    for (const name of recent) {
-      const text = await this.getRawText(`${CONFIG.messagesDir}/${name}`);
-      if (!text) continue;
-      try {
-        const arr = JSON.parse(text);
-        if (Array.isArray(arr)) all.push(...arr);
-      } catch {}
-    }
-    return all;
-  }
-
-  async appendMessage(day, msg) {
-    const path = `${CONFIG.messagesDir}/${day}.json`;
-    let lastErr = null;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      let file = null;
-      try { file = await this.getFile(path); } catch {}
-      let arr = [];
-      if (file && file.text) {
-        try { const parsed = JSON.parse(file.text); if (Array.isArray(parsed)) arr = parsed; } catch {}
-      }
-      if (!arr.some((m) => m && m.id === msg.id)) arr.push(msg);
-      const content = utf8ToBase64(JSON.stringify(arr, null, 2));
-      try {
-        await this.putFile(path, content, `chat: ${day} · ${msg.author}`, file ? file.sha : undefined);
-        return;
-      } catch (err) {
-        lastErr = err;
-        const text = String((err && err.message) || '');
-        const retryable = err.status === 409 || err.status === 422 || /sha/i.test(text);
-        if (retryable && attempt < 3) {
-          await sleep(350 * (attempt + 1));
-          continue;
-        }
-        throw err;
-      }
-    }
-    throw lastErr;
-  }
-
-  async uploadMedia(messageId, file, safeName) {
-    const path = `${CONFIG.mediaDir}/${messageId}/${safeName}`;
-    const b64 = await fileToBase64(file);
-    await this.putFileSafe(path, b64, `media: ${safeName}`);
-    return { path };
-  }
-
-  async uploadAvatar(fileName, blob) {
-    const path = `${CONFIG.avatarsDir}/${fileName}`;
-    await this.putFileSafe(path, await fileToBase64(blob), `avatar: ${fileName}`);
-    return path;
-  }
-
-  // ===== 永久存放：独立在 vault/ 下，不受聊天清理脚本影响 =====
-  // 元数据 vault/files.json；文件 vault/files/<id>/<name>；文件夹占位 vault/folders/<分类>/<文件夹>/1
-  async loadVault() {
-    const file = await this.getFile(CONFIG.vaultFile);
-    if (!file || !file.text) return { categories: [], items: [] };
-    try {
-      const parsed = JSON.parse(file.text);
-      return {
-        categories: Array.isArray(parsed && parsed.categories) ? parsed.categories : [],
-        items: Array.isArray(parsed && parsed.items) ? parsed.items : []
-      };
-    } catch { return { categories: [], items: [] }; }
-  }
-
-  async saveVault(vault) {
-    const payload = {
-      categories: Array.isArray(vault && vault.categories) ? vault.categories : [],
-      items: Array.isArray(vault && vault.items) ? vault.items : []
+  headers(extra) {
+    return {
+      Authorization: `token ${this.token}`,
+      ...extra
     };
-    const content = utf8ToBase64(JSON.stringify(payload, null, 2));
-    await this.putFileSafe(CONFIG.vaultFile, content, `vault: update (${payload.items.length})`);
   }
 
-  async uploadVaultFile(id, file, safeName) {
-    const path = `${CONFIG.vaultDir}/${id}/${safeName}`;
-    await this.putFileSafe(path, await fileToBase64(file), `vault: ${safeName}`);
-    return path;
+  contentsUrl(path) {
+    const enc = String(path).split('/').map(encodeURIComponent).join('/');
+    return `${this.apiBase}/repos/${this.owner}/${this.repo}/contents/${enc}`;
   }
 
-  // Git 不能提交空目录：新建文件夹时写入一个名为 1 的空白文件占位
-  async createVaultFolder(categoryId, folderId) {
-    const path = `${CONFIG.vaultFoldersDir}/${categoryId}/${folderId}/1`;
-    await this.putFileSafe(path, '', `vault: folder ${categoryId}/${folderId}`);
-    return path;
+  async request(url, opts = {}) {
+    const res = await fetch(url, {
+      ...opts,
+      cache: 'no-store',
+      headers: this.headers({ Accept: 'application/json', ...(opts.headers || {}) })
+    });
+    if (!res.ok) {
+      let message = `请求失败 (${res.status})`;
+      try {
+        const body = await res.json();
+        if (body && body.message) message = body.message;
+        else if (body && Array.isArray(body.messages) && body.messages.length) message = body.messages.join('；');
+      } catch {}
+      const err = new Error(message);
+      err.status = res.status;
+      throw err;
+    }
+    return res;
   }
 
-  async removeFile(path) {
-    if (!path) return;
+  async getUser() {
+    const res = await this.request(`${this.apiBase}/user`);
+    return res.json();
+  }
+
+  // Gitee 没有 scopes 头，用仓库权限判断是否管理员
+  async getTokenScopes() {
     try {
-      const file = await this.getFile(path);
-      if (file) await this.deleteFile(path, `remove: ${path.split('/').pop()}`, file.sha);
-    } catch {}
+      const repo = await this.getRepo();
+      const perm = (repo && repo.permission) || {};
+      if (perm.admin) return ['notifications'];
+      return perm.push ? ['repo'] : [];
+    } catch {
+      return [];
+    }
   }
+
+  async getRepo() {
+    const res = await this.request(`${this.apiBase}/repos/${this.owner}/${this.repo}`);
+    return res.json();
+  }
+
+  async listDir(path) {
+    const clean = String(path || '').replace(/^\/+/, '');
+    const url = clean
+      ? `${this.contentsUrl(clean)}?ref=${encodeURIComponent(this.branch)}`
+      : `${this.apiBase}/repos/${this.owner}/${this.repo}/contents/?ref=${encodeURIComponent(this.branch)}`;
+    const res = await fetch(url, {
+      cache: 'no-store',
+      headers: this.headers({ Accept: 'application/json' })
+    });
+    if (res.status === 404) return [];
+    if (!res.ok) {
+      const err = new Error(`读取目录失败 (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    if (!Array.isArray(data)) return [];
+    return data.filter((x) => x && !Array.isArray(x));
+  }
+
+  // 只取 sha / 大小，不解析内容（大附件不必解码成字符串）
+  async getFileMeta(path) {
+    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+      cache: 'no-store',
+      headers: this.headers({ Accept: 'application/json' })
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const err = new Error(`读取文件失败 (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    if (!data || Array.isArray(data) || data.type !== 'file') return null;
+    return { sha: data.sha, size: data.size };
+  }
+
+  async getFile(path) {
+    const meta = await this.getFileMeta(path);
+    if (!meta) return null;
+    const res = await fetch(`${this.contentsUrl(path)}?ref=${encodeURIComponent(this.branch)}`, {
+      cache: 'no-store',
+      headers: this.headers({ Accept: 'application/json' })
+    });
+    if (!res.ok) {
+      const err = new Error(`读取文件失败 (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    const text = data && data.content ? base64ToUtf8(data.content) : '';
+    return { sha: meta.sha, text, size: meta.size };
+  }
+
+  async getRawText(path) {
+    const file = await this.getFile(path);
+    return file ? file.text : null;
+  }
+
+  // Gitee 私有仓库的 raw 地址不能带令牌；contents 接口返回的 content 对二进制并不可靠，
+  // 所以先取 sha，再用 git/blobs 接口拿完整 base64（无损）
+  async getBlob(path) {
+    const meta = await this.getFileMeta(path);
+    if (!meta || !meta.sha) throw new Error('附件不存在');
+    const res = await fetch(`${this.apiBase}/repos/${this.owner}/${this.repo}/git/blobs/${meta.sha}`, {
+      cache: 'no-store',
+      headers: this.headers({ Accept: 'application/json' })
+    });
+    if (!res.ok) {
+      const err = new Error(`读取附件失败 (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    if (!data || !data.content) throw new Error('附件内容为空');
+    return new Blob([base64ToBytes(data.content)], { type: guessMime(path) });
+  }
+
+  // Gitee：新建走 POST，更新必须带 sha 走 PUT
+  async putFile(path, base64Content, message, sha) {
+    const body = {
+      access_token: this.token,
+      content: base64Content,
+      message,
+      branch: this.branch
+    };
+    let method = 'POST';
+    if (sha) { body.sha = sha; method = 'PUT'; }
+    const res = await this.request(this.contentsUrl(path), {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    try { return await res.json(); } catch { return {}; }
+  }
+
+  async deleteFile(path, message, sha) {
+    const body = { access_token: this.token, message, sha, branch: this.branch };
+    await this.request(this.contentsUrl(path), {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+  }
+}
+
+export function createClient(room, token) {
+  const target = room || defaultRoom();
+  return (target.provider === 'gitee')
+    ? new GiteeAPI(token, target)
+    : new GitHubAPI(token, target);
 }

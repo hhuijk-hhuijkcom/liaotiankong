@@ -1,0 +1,49 @@
+name: Cleanup Gitee chats
+
+# 每天北京时间 03:00（UTC 19:00）清空 Gitee 默认聊天室 chat/messages 与 chat/media
+# 账号 chat/users.json 与 vault/ 永久存放区不受影响
+
+on:
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cleanup-gitee-chats
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 清空 Gitee 聊天记录
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_OWNER: taishif
+          GITEE_REPO: chat-1
+          GITEE_BRANCH: master
+          TZ: Asia/Shanghai
+        run: |
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "::error::缺少仓库密钥 GITEE_TOKEN"
+            exit 1
+          fi
+          # 只删除「今天 03:00 之前」的消息，重复执行也安全
+          python3 deploy/cleanup-chats.py --keep-after "$(date +%Y-%m-%dT03:00:00+08:00)"
+
+      # 让本仓库保持活跃，避免 GitHub 因 60 天无提交而停掉定时工作流
+      - name: 记录心跳
+        if: always()
+        run: |
+          mkdir -p deploy
+          date -u +"last run: %Y-%m-%d %H:%M:%S UTC" > deploy/last-cleanup.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add deploy/last-cleanup.txt
+          git diff --staged --quiet || git commit -m "chore: cleanup heartbeat"
+          git push

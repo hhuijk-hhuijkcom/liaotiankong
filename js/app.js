@@ -1,12 +1,12 @@
-﻿﻿import { CONFIG, findRoom, defaultRoom } from './config.js?v=20261205u';
-import { GitHubAPI, fileToBase64 } from './api.js?v=20261205u';
-import { Session } from './store.js?v=20261205u';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261205u';
+﻿﻿import { CONFIG, findRoom, defaultRoom, roomLabel, roomMaxFileSize } from './config.js?v=20261206a';
+import { createClient, fileToBase64 } from './api.js?v=20261206a';
+import { Session } from './store.js?v=20261206a';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261206a';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261205u';
+} from './chat.js?v=20261206a';
 
 const $ = (s) => document.querySelector(s);
 
@@ -90,7 +90,7 @@ async function onAuthSubmit(e) {
   if (authMode === 'register' && password !== $('#password2').value) { showAuthError('两次输入的密码不一致'); return; }
   setAuthLoading(true);
   try {
-    const client = new GitHubAPI(token, CONFIG.owner, room.repo, CONFIG.branch);
+    const client = createClient(room, token);
     await client.getUser();
     if (authMode === 'register') {
       await client.register(username, password);
@@ -116,7 +116,7 @@ async function resumeSession() {
   const username = Session.getUsername(room.id);
   if (!token || !username) return false;
   try {
-    const client = new GitHubAPI(token, CONFIG.owner, room.repo, CONFIG.branch);
+    const client = createClient(room, token);
     await client.getUser();
     const users = await client.loadUsers();
     const rec = users.find((u) => u.username.toLowerCase() === username.toLowerCase());
@@ -175,7 +175,7 @@ async function tryAutoEnroll() {
   if (!roam) return false;
   if (Session.getToken(room.id)) return false;
   try {
-    const client = new GitHubAPI(roam.token, CONFIG.owner, room.repo, CONFIG.branch);
+    const client = createClient(room, roam.token);
     await client.getUser();
     const users = await client.loadUsers();
     const exist = users.find((u) => u.username.toLowerCase() === roam.username.toLowerCase());
@@ -213,6 +213,7 @@ async function enterApp() {
   $('#currentUser').textContent = '@' + me.username;
   if (!usersLoaded) await loadUsersMap();
   paintTopAvatar();
+  await maybeAutoPurge();
   loadMessages(true);
   startPolling();
 }
@@ -253,6 +254,42 @@ function setConn(state) {
   const el = $('#connStatus');
   el.className = 'conn-status' + (state === 'online' ? '' : ' ' + state);
   el.title = state === 'online' ? '已连接' : state === 'offline' ? '连接失败' : '同步中';
+}
+
+/* ===== 每天凌晨定时清空聊天（按房间配置 autoPurgeHour）===== */
+const PURGE_KEY = 'openchat_purge_at::';
+let purgeRunning = false;
+
+function purgeBoundary(hour) {
+  const now = new Date();
+  const b = new Date(now);
+  b.setHours(hour, 0, 0, 0);
+  if (now < b) b.setDate(b.getDate() - 1);
+  return b;
+}
+
+// 只清理「上一次 3 点之前」的消息，账号与永久存放区不受影响；
+// 多个浏览器同时触发也安全（已清理的记录不会重复处理）
+async function maybeAutoPurge() {
+  const hour = room.autoPurgeHour;
+  if (hour === undefined || hour === null || !api || !me || purgeRunning) return;
+  const boundary = purgeBoundary(hour);
+  const key = PURGE_KEY + room.id;
+  let done = '';
+  try { done = localStorage.getItem(key) || ''; } catch {}
+  if (done === boundary.toISOString()) return;
+  purgeRunning = true;
+  try {
+    const stat = await api.purgeChats(boundary.toISOString());
+    try { localStorage.setItem(key, boundary.toISOString()); } catch {}
+    if (stat.messages || stat.files || stat.media) {
+      await loadMessages(false);
+    }
+  } catch (err) {
+    console.warn('[autoPurge]', err);
+  } finally {
+    purgeRunning = false;
+  }
 }
 
 async function loadMessages(scrollBottom) {
@@ -562,8 +599,8 @@ function autoGrow() {
 
 function addFiles(files) {
   for (const f of files) {
-    if (f.size > CONFIG.maxFileSize) {
-      showToast(`「${f.name}」超过 ${formatBytes(CONFIG.maxFileSize)} 限制`, 'error');
+    if (f.size > roomMaxFileSize(room)) {
+      showToast(`「${f.name}」超过 ${formatBytes(roomMaxFileSize(room))} 限制`, 'error');
       continue;
     }
     const isMedia = f.type.startsWith('image/') || f.type.startsWith('video/');
@@ -727,7 +764,10 @@ function retryMessage(id) {
 function startPolling() {
   stopPolling();
   pollTimer = setInterval(() => {
-    if (document.visibilityState === 'visible') loadMessages(false);
+    if (document.visibilityState === 'visible') {
+      maybeAutoPurge();
+      loadMessages(false);
+    }
   }, Math.max(2, settings.pollInterval || 5) * 1000);
 }
 
@@ -912,7 +952,7 @@ function openProfile() {
   const nameEl = $('#profileName');
   if (nameEl) nameEl.textContent = '@' + me.username;
   const roomEl = $('#profileRoom');
-  if (roomEl) roomEl.textContent = `${room.name} · ${CONFIG.owner}/${room.repo}`;
+  if (roomEl) roomEl.textContent = `${room.name} · ${roomLabel(room)}`;
   paintAvatar($('#profileAvatar'), me.username);
   const rm = $('#avatarRemoveBtn');
   if (rm) rm.disabled = !avatarPathOf(me.username);
@@ -1270,7 +1310,7 @@ async function openVault() {
   const page = $('#vaultPage');
   if (!page) return;
   const pathEl = $('#vaultPath');
-  if (pathEl) pathEl.textContent = `${CONFIG.owner}/${room.repo}/${CONFIG.vaultDir}`;
+  if (pathEl) pathEl.textContent = `${roomLabel(room)}/${CONFIG.vaultDir}`;
   vaultView = loadVaultView();
   vaultFilter = loadVaultFilter();
   vaultFolder = '';
@@ -1298,8 +1338,8 @@ async function vaultUpload(files) {
   let ok = 0;
   try {
     for (const f of list) {
-      if (f.size > CONFIG.maxFileSize) {
-        showToast(`「${f.name}」超过 ${formatBytes(CONFIG.maxFileSize)} 限制`, 'error');
+      if (f.size > roomMaxFileSize(room)) {
+        showToast(`「${f.name}」超过 ${formatBytes(roomMaxFileSize(room))} 限制`, 'error');
         continue;
       }
       try {
@@ -1598,7 +1638,7 @@ function buildRoomMenu() {
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'room-item' + (r.id === room.id ? ' is-active' : '');
-    item.innerHTML = `<span class="room-item-name">${escapeHtml(r.name)}</span><small>${escapeHtml(CONFIG.owner)}/${escapeHtml(r.repo)}</small>`;
+    item.innerHTML = `<span class="room-item-name">${escapeHtml(r.name)}</span><small>${escapeHtml(roomLabel(r))}</small>`;
     item.addEventListener('click', () => { toggleRoomMenu(false); switchRoom(r.id); });
     menu.appendChild(item);
   }
@@ -1645,7 +1685,7 @@ async function init() {
   const roomLabel = $('#roomLabel');
   if (roomLabel) roomLabel.textContent = room.name;
   const tokenInput = $('#token');
-  if (tokenInput) tokenInput.placeholder = `访问 ${room.repo} 的令牌`;
+  if (tokenInput) tokenInput.placeholder = `访问 ${room.provider === 'gitee' ? 'Gitee' : 'GitHub'} ${room.repo} 的令牌`;
   bindAuth();
   bindRooms();
   bindProfile();
