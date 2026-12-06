@@ -2,8 +2,8 @@ name: Cleanup Gitee chats
 
 on:
   schedule:
-    # 每小时第 5 分钟（北京时间整点后 5 分），避开整点拥堵
-    - cron: '5 * * * *'
+    # 每天 03:10（备用方案；UTC 19:10 = 北京时间 03:10）
+    - cron: '10 19 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 清空上一小时之前的聊天记录与附件
+      - name: 清空今天 03:00 之前的聊天记录与附件
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: python3 deploy/cleanup-chats.py

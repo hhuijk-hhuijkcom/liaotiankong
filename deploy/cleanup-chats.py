@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""按整点清空 Gitee 聊天仓库里的聊天记录与附件（账号、永久存放区保留）。
+"""每天 03:00 清空 Gitee 聊天仓库里的聊天记录与附件（账号、永久存放区保留）。
 
-在 Gitee Go 流水线里每小时整点自动执行，也可本地手动跑。
+在 Gitee Go 流水线里每天 03:00 自动执行，也可本地手动跑。
 
 用法:
-  python3 scripts/cleanup-chats.py                # 删除当前整点之前的消息与附件（默认）
+  python3 scripts/cleanup-chats.py                # 删除今天 03:00 之前的消息与附件（默认，每天 03:00 定时用）
   python3 scripts/cleanup-chats.py --all          # 全清（谨慎）
   python3 scripts/cleanup-chats.py --dry-run      # 只打印，不动手
 
@@ -55,19 +55,24 @@ def req(url, method="GET", body=None, ok=(200, 201, 204)):
     if body is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(body).encode()
-    r = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(r, timeout=90) as resp:
-            raw = resp.read()
-            return resp.status, (json.loads(raw.decode() or "null") if raw else None)
-    except urllib.error.HTTPError as e:
-        if e.code in ok:
+    for attempt in range(3):
+        r = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(r, timeout=60) as resp:
+                raw = resp.read()
+                return resp.status, (json.loads(raw.decode() or "null") if raw else None)
+        except urllib.error.HTTPError as e:
+            if e.code in ok:
+                return e.code, None
+            # 5xx / 429 重试，4xx 直接返回
+            if e.code >= 500 or e.code == 429:
+                print(f"  重试 {e.code} {url}", file=sys.stderr)
+                continue
+            print(f"  失败 {e.code} {url}: {e.read().decode()[:200]}", file=sys.stderr)
             return e.code, None
-        print(f"  失败 {e.code} {url}: {e.read().decode()[:200]}", file=sys.stderr)
-        return e.code, None
-    except Exception as e:
-        print(f"  异常 {url}: {e}", file=sys.stderr)
-        return 0, None
+        except Exception as e:
+            print(f"  异常({attempt + 1}/3) {url}: {e}", file=sys.stderr)
+    return 0, None
 
 
 def list_dir(path):
@@ -146,8 +151,12 @@ def main():
     elif args.keep_after:
         cutoff = parse_time(args.keep_after)
     else:
-        now = dt.datetime.now(dt.timezone.utc)
-        cutoff = now.replace(minute=0, second=0, microsecond=0)
+        # 默认：最近一个北京时间 03:00（每天 03:00 跑一次，删这之前的全部）
+        cst = dt.timezone(dt.timedelta(hours=8))
+        now = dt.datetime.now(cst)
+        cutoff = now.replace(hour=3, minute=0, second=0, microsecond=0)
+        if now < cutoff:
+            cutoff -= dt.timedelta(days=1)
     print(f"目标 {OWNER}/{REPO}@{BRANCH} 保留起点: "
           f"{cutoff.astimezone(dt.timezone(dt.timedelta(hours=8))).strftime('%Y-%m-%d %H:%M') + ' (北京时间)' if cutoff else '全清'}")
 

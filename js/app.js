@@ -1,12 +1,12 @@
-﻿﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261206c';
-import { createClient, fileToBase64 } from './api.js?v=20261206c';
-import { Session } from './store.js?v=20261206c';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261206c';
+﻿﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261206d';
+import { createClient, fileToBase64 } from './api.js?v=20261206d';
+import { Session } from './store.js?v=20261206d';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261206d';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261206c';
+} from './chat.js?v=20261206d';
 
 const $ = (s) => document.querySelector(s);
 
@@ -256,7 +256,7 @@ function setConn(state) {
   el.title = state === 'online' ? '已连接' : state === 'offline' ? '连接失败' : '同步中';
 }
 
-/* ===== 每天凌晨定时清空聊天（按房间配置 autoPurgeHour）===== */
+/* ===== 定时清空聊天：autoPurgeHour=每天几点整点，autoPurgeMinutes=每 N 分钟一次 ===== */
 const PURGE_KEY = 'openchat_purge_at::';
 let purgeRunning = false;
 

@@ -10,8 +10,8 @@ export const CONFIG = {
       owner: 'taishif',
       repo: 'chat-1',
       branch: 'master',
-      // 每小时整点自动清空上一小时之前的聊天记录（账号与永久存放区不受影响）
-      autoPurgeMinutes: 60,
+      // 每天 03:00 自动清空这之前（昨天 3 点之后）的聊天记录（账号与永久存放区不受影响）
+      autoPurgeHour: 3,
       // Gitee 单文件上限约 20MB
       maxFileSize: 20 * 1024 * 1024
     },
