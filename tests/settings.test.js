@@ -33,3 +33,13 @@ test('normalizeSettings 布尔项仅显式 false 才关闭', () => {
   assert.equal(normalizeSettings({ cacheEnabled: false }).cacheEnabled, false);
   assert.equal(normalizeSettings({ cacheEnabled: 0 }).cacheEnabled, true);
 });
+
+test('默认只自动下载图片，视频不自动缓存', () => {
+  assert.equal(DEFAULT_SETTINGS.autoLoadMedia, true);   // 图片自动加载
+  assert.equal(DEFAULT_SETTINGS.cacheEnabled, true);    // 图片落本机缓存
+  assert.equal(DEFAULT_SETTINGS.videoAutoCache, false); // 视频默认按需
+  const s = normalizeSettings({});                      // 老用户存档同样默认不自动下视频
+  assert.equal(s.videoAutoCache, false);
+  assert.equal(normalizeSettings({ videoAutoCache: true }).videoAutoCache, true);
+  assert.equal(normalizeSettings({ videoAutoCache: 'yes' }).videoAutoCache, false); // 只认真正的 true
+});
