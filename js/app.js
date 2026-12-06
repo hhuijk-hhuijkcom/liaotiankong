@@ -1,16 +1,16 @@
-﻿﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207c';
-import { createClient, fileToBase64 } from './api.js?v=20261207c';
-import { Session } from './store.js?v=20261207c';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207c';
+﻿﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207d';
+import { createClient, fileToBase64 } from './api.js?v=20261207d';
+import { Session } from './store.js?v=20261207d';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207d';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207c';
+} from './chat.js?v=20261207d';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207c';
+} from './media-store.js?v=20261207d';
 
 const $ = (s) => document.querySelector(s);
 
@@ -755,18 +755,131 @@ function hydrateMedia(box) {
   });
 }
 
+/* ===== 图片预览：双指缩放 / 双击放大 / 拖动查看 ===== */
+function makeZoomable(img) {
+  const MIN = 1, MAX = 5;
+  let scale = 1, x = 0, y = 0;
+  const pointers = new Map();
+  let pinchStartDist = 0, pinchStartScale = 1;
+  let panStart = null, lastTapAt = 0, moved = false;
+
+  const apply = () => {
+    img.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+    img.style.cursor = scale > 1 ? 'grab' : 'zoom-in';
+  };
+
+  const clampScale = (v) => Math.min(MAX, Math.max(MIN, v));
+
+  const clampPan = () => {
+    const maxX = Math.max(0, (window.innerWidth * (scale - 1)) / 2);
+    const maxY = Math.max(0, (window.innerHeight * (scale - 1)) / 2);
+    x = Math.min(maxX, Math.max(-maxX, x));
+    y = Math.min(maxY, Math.max(-maxY, y));
+  };
+
+  const reset = () => { scale = 1; x = 0; y = 0; apply(); };
+
+  const points = () => [...pointers.values()];
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) || 1;
+  const middle = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+  img.addEventListener('pointerdown', (e) => {
+    try { img.setPointerCapture(e.pointerId); } catch {}
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    moved = false;
+    if (pointers.size === 1) {
+      const p = points()[0];
+      panStart = { x: p.x, y: p.y, tx: x, ty: y };
+    } else if (pointers.size === 2) {
+      const [a, b] = points();
+      pinchStartDist = distance(a, b);
+      pinchStartScale = scale;
+      const m = middle(a, b);
+      panStart = { x: m.x, y: m.y, tx: x, ty: y };
+    }
+  });
+
+  img.addEventListener('pointermove', (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (!panStart) return;
+
+    if (pointers.size >= 2) {
+      const [a, b] = points();
+      const m = middle(a, b);
+      scale = clampScale((pinchStartScale * distance(a, b)) / pinchStartDist);
+      x = panStart.tx + (m.x - panStart.x);
+      y = panStart.ty + (m.y - panStart.y);
+      clampPan();
+      apply();
+      moved = true;
+    } else if (scale > 1) {
+      const p = points()[0];
+      x = panStart.tx + (p.x - panStart.x);
+      y = panStart.ty + (p.y - panStart.y);
+      clampPan();
+      apply();
+      if (Math.abs(p.x - panStart.x) > 6 || Math.abs(p.y - panStart.y) > 6) moved = true;
+    }
+  });
+
+  const endPointer = (e) => {
+    const wasSingle = pointers.size === 1;
+    pointers.delete(e.pointerId);
+    if (pointers.size === 0) {
+      panStart = null;
+      if (wasSingle && !moved) {
+        const now = Date.now();
+        if (now - lastTapAt < 300) {
+          if (scale > 1) reset();
+          else { scale = 2.6; clampPan(); apply(); }
+          lastTapAt = 0;
+        } else {
+          lastTapAt = now;
+        }
+      }
+    } else if (pointers.size === 1) {
+      const p = points()[0];
+      panStart = { x: p.x, y: p.y, tx: x, ty: y };
+    }
+  };
+  img.addEventListener('pointerup', endPointer);
+  img.addEventListener('pointercancel', endPointer);
+
+  img.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    if (scale > 1) reset(); else { scale = 2.6; clampPan(); apply(); }
+  });
+
+  img.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const next = clampScale(scale * (e.deltaY < 0 ? 1.15 : 0.87));
+    if (next === 1) { reset(); return; }
+    scale = next; clampPan(); apply();
+  }, { passive: false });
+
+  reset();
+  return { reset };
+}
+
+let lightboxZoom = null;
+
 function openLightbox(url, kind) {
   const lb = $('#lightbox');
   const c = $('.lightbox-content');
   c.innerHTML = '';
+  lightboxZoom = null;
   if (kind === 'video') {
     const v = document.createElement('video');
-    v.src = url; v.controls = true; v.autoplay = true;
+    v.src = url; v.controls = true; v.autoplay = true; v.playsInline = true;
     c.appendChild(v);
   } else {
     const img = document.createElement('img');
     img.src = url;
+    img.alt = '图片';
+    img.draggable = false;
     c.appendChild(img);
+    lightboxZoom = makeZoomable(img);
   }
   lb.classList.remove('is-hidden');
 }
@@ -775,6 +888,7 @@ function closeLightbox() {
   const lb = $('#lightbox');
   lb.classList.add('is-hidden');
   $('.lightbox-content').innerHTML = '';
+  lightboxZoom = null;
 }
 
 function autoGrow() {
@@ -783,15 +897,65 @@ function autoGrow() {
   ta.style.height = Math.min(ta.scrollHeight, 160) + 'px';
 }
 
-function addFiles(files) {
-  for (const f of files) {
+/**
+ * 上传前压缩图片：长边限制 + JPEG 重编码，透明区域铺白底。
+ * 失败或没变小就返回 null，用原图。
+ */
+async function compressImageFile(file, maxEdge = 1920, quality = 0.82) {
+  const type = String(file.type || '');
+  if (!type.startsWith('image/')) return null;
+  if (/svg|gif/i.test(type)) return null;                    // 矢量图和动图不压
+  if (typeof createImageBitmap !== 'function') return null;
+  let bmp = null;
+  try {
+    bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch {
+    try { bmp = await createImageBitmap(file); } catch { return null; }
+  }
+  if (!bmp || !bmp.width || !bmp.height) return null;
+
+  const scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height));
+  if (scale === 1 && file.size <= 300 * 1024) {                 // 又小又没超尺寸，不折腾
+    if (bmp.close) bmp.close();
+    return null;
+  }
+  const w = Math.max(1, Math.round(bmp.width * scale));
+  const h = Math.max(1, Math.round(bmp.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bmp, 0, 0, w, h);
+  if (bmp.close) bmp.close();
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+  if (!blob) return null;
+  if (blob.size >= file.size * 0.95) return null;                // 没明显变小就保留原图
+  const base = (file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
+  return new File([blob], `${base}.jpg`, { type: 'image/jpeg', lastModified: Date.now() });
+}
+
+async function addFiles(files) {
+  for (const raw of files) {
+    let f = raw;
+    const kind = kindOf(raw.type, raw.name);
+    if (kind === 'image' && settings.imageCompress) {
+      try {
+        const small = await compressImageFile(raw, settings.imageMaxEdge);
+        if (small) {
+          f = small;
+          showToast(`「${raw.name}」已压缩 ${formatBytes(raw.size)} → ${formatBytes(small.size)}`, 'success');
+        }
+      } catch { /* 压缩失败就用原图 */ }
+    }
     if (f.size > roomMaxFileSize(room)) {
       showToast(`「${f.name}」超过 ${formatBytes(roomMaxFileSize(room))} 限制`, 'error');
       continue;
     }
-    const kind = kindOf(f.type, f.name);
-    const isMedia = kind === 'image' || kind === 'video';
-    const url = isMedia ? URL.createObjectURL(f) : null;
+    const url = kind === 'image' || kind === 'video' ? URL.createObjectURL(f) : null;
     pendingFiles.push({ file: f, url, kind });
     if (kind === 'video') {
       showToast('视频发送成功后本机直接可看，对方可自行决定是否缓存', 'info');
@@ -1090,6 +1254,8 @@ function renderSettingsForm() {
   const am = $('#setAutoMedia'); if (am) am.checked = !!settings.autoLoadMedia;
   const ce = $('#setCache'); if (ce) ce.checked = !!settings.cacheEnabled;
   const vc = $('#setVideoCache'); if (vc) vc.checked = !!settings.videoAutoCache;
+  const ic = $('#setImgCompress'); if (ic) ic.checked = settings.imageCompress !== false;
+  const ie = $('#setImgEdge'); if (ie) ie.value = settings.imageMaxEdge || 1920;
   refreshCacheStats();
 }
 
@@ -1136,7 +1302,9 @@ function bindSettings() {
       recentDays: $('#setDays').value,
       autoLoadMedia: $('#setAutoMedia').checked,
       cacheEnabled: $('#setCache').checked,
-      videoAutoCache: $('#setVideoCache') ? $('#setVideoCache').checked : settings.videoAutoCache
+      videoAutoCache: $('#setVideoCache') ? $('#setVideoCache').checked : settings.videoAutoCache,
+      imageCompress: $('#setImgCompress') ? $('#setImgCompress').checked : settings.imageCompress,
+      imageMaxEdge: $('#setImgEdge') ? $('#setImgEdge').value : settings.imageMaxEdge
     });
     closeSettings();
     showToast('设置已保存', 'success');
@@ -1148,6 +1316,8 @@ function bindSettings() {
     $('#setAutoMedia').checked = DEFAULT_SETTINGS.autoLoadMedia;
     $('#setCache').checked = DEFAULT_SETTINGS.cacheEnabled;
     if ($('#setVideoCache')) $('#setVideoCache').checked = DEFAULT_SETTINGS.videoAutoCache;
+    if ($('#setImgCompress')) $('#setImgCompress').checked = DEFAULT_SETTINGS.imageCompress;
+    if ($('#setImgEdge')) $('#setImgEdge').value = DEFAULT_SETTINGS.imageMaxEdge;
     showToast('已恢复默认值（点“保存设置”生效）', 'info');
   });
   const clearBtn = $('#clearCacheBtn');

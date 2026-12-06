@@ -6,7 +6,7 @@
   <title>hhuijk开放 · 聊天室</title>
   <meta name="description" content="加油">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%236366f1'/%3E%3Cpath d='M8 10h16a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H14l-4 4v-4H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=20261207c">
+  <link rel="stylesheet" href="css/style.css?v=20261207d">
 </head>
 <body>
   <section id="authScreen" class="auth-screen">
@@ -154,6 +154,8 @@
         <label class="set-switch"><input id="setAutoMedia" type="checkbox"><span>自动加载图片（视频默认不自动下载）</span></label>
         <label class="set-switch"><input id="setCache" type="checkbox"><span>把图片 / 附件存到本机（离线也能看，只存这台设备）</span></label>
         <label class="set-switch"><input id="setVideoCache" type="checkbox"><span>收到视频自动缓存（默认关闭，只有图片会自动下载）</span></label>
+        <label class="set-switch"><input id="setImgCompress" type="checkbox"><span>上传图片前自动压缩（省流量，画质基本不变）</span></label>
+        <label class="set-row"><span>压缩后最长边（像素，640–4096）</span><input id="setImgEdge" type="number" min="640" max="4096" step="160"></label>
         <div class="set-cache">
           <span>本机缓存：<b id="cacheCount">0</b> 个文件 · <b id="cacheSize">0 B</b></span>
           <button type="button" id="clearCacheBtn" class="ghost-btn">清空缓存</button>
@@ -224,6 +226,6 @@
 
   <div id="toast" class="toast is-hidden" role="status"></div>
 
-  <script type="module" src="js/app.js?v=20261207c"></script>
+  <script type="module" src="js/app.js?v=20261207d"></script>
 </body>
 </html>
