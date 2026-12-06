@@ -63,6 +63,10 @@ export function roomProvider(room) {
   return (room && room.provider) || 'github';
 }
 
+export function roomPlatform(room) {
+  return (room && room.provider === 'gitee') ? 'Gitee' : 'GitHub';
+}
+
 export function roomLabel(room) {
   if (!room) return '';
   const host = room.host || (room.provider === 'gitee' ? 'gitee.com' : 'github.com');

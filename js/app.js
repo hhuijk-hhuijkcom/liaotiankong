@@ -1,12 +1,12 @@
-﻿﻿import { CONFIG, findRoom, defaultRoom, roomLabel, roomMaxFileSize } from './config.js?v=20261206b';
-import { createClient, fileToBase64 } from './api.js?v=20261206b';
-import { Session } from './store.js?v=20261206b';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261206b';
+﻿﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261206c';
+import { createClient, fileToBase64 } from './api.js?v=20261206c';
+import { Session } from './store.js?v=20261206c';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261206c';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261206b';
+} from './chat.js?v=20261206c';
 
 const $ = (s) => document.querySelector(s);
 
@@ -86,7 +86,7 @@ async function onAuthSubmit(e) {
   const username = $('#username').value.trim();
   const password = $('#password').value;
   const token = $('#token').value.trim();
-  if (!username || !password || !token) { showAuthError('请填写用户名、密码和令牌'); return; }
+  if (!username || !password || !token) { showAuthError('请填写用户名、密码和密钥'); return; }
   if (authMode === 'register' && password !== $('#password2').value) { showAuthError('两次输入的密码不一致'); return; }
   setAuthLoading(true);
   try {
@@ -962,7 +962,7 @@ function openProfile() {
   const nameEl = $('#profileName');
   if (nameEl) nameEl.textContent = '@' + me.username;
   const roomEl = $('#profileRoom');
-  if (roomEl) roomEl.textContent = `${room.name} · ${roomLabel(room)}`;
+  if (roomEl) roomEl.textContent = `${room.name} · ${roomPlatform(room)}`;
   paintAvatar($('#profileAvatar'), me.username);
   const rm = $('#avatarRemoveBtn');
   if (rm) rm.disabled = !avatarPathOf(me.username);
@@ -1320,7 +1320,7 @@ async function openVault() {
   const page = $('#vaultPage');
   if (!page) return;
   const pathEl = $('#vaultPath');
-  if (pathEl) pathEl.textContent = `${roomLabel(room)}/${CONFIG.vaultDir}`;
+  if (pathEl) pathEl.textContent = `${room.name} · 永久存放区`;
   vaultView = loadVaultView();
   vaultFilter = loadVaultFilter();
   vaultFolder = '';
@@ -1338,7 +1338,7 @@ function closeVault() {
 
 async function vaultUpload(files) {
   if (!api || !me) return;
-  if (!isAdmin) { showToast('仅管理员可上传文件（令牌需包含 notifications 权限）', 'error'); return; }
+  if (!isAdmin) { showToast('仅管理员可上传文件（当前密钥权限不足）', 'error'); return; }
   const list = Array.from(files || []).filter(Boolean);
   if (!list.length) return;
   const targetCat = vaultFilter !== 'all' ? vaultFilter : '';
@@ -1595,7 +1595,7 @@ function bindVault() {
       e.preventDefault();
       e.stopPropagation();
       page.classList.remove('is-drag');
-      if (!isAdmin) { showToast('仅管理员可上传文件（令牌需包含 notifications 权限）', 'error'); return; }
+      if (!isAdmin) { showToast('仅管理员可上传文件（当前密钥权限不足）', 'error'); return; }
       vaultUpload(Array.from((e.dataTransfer && e.dataTransfer.files) || []));
     });
   }
@@ -1648,7 +1648,7 @@ function buildRoomMenu() {
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'room-item' + (r.id === room.id ? ' is-active' : '');
-    item.innerHTML = `<span class="room-item-name">${escapeHtml(r.name)}</span><small>${escapeHtml(roomLabel(r))}</small>`;
+    item.innerHTML = `<span class="room-item-name">${escapeHtml(r.name)}</span><small>${escapeHtml(roomPlatform(r))}</small>`;
     item.addEventListener('click', () => { toggleRoomMenu(false); switchRoom(r.id); });
     menu.appendChild(item);
   }
@@ -1695,7 +1695,7 @@ async function init() {
   const roomLabel = $('#roomLabel');
   if (roomLabel) roomLabel.textContent = room.name;
   const tokenInput = $('#token');
-  if (tokenInput) tokenInput.placeholder = `访问 ${room.provider === 'gitee' ? 'Gitee' : 'GitHub'} ${room.repo} 的令牌`;
+  if (tokenInput) tokenInput.placeholder = `${room.provider === 'gitee' ? 'Gitee' : 'GitHub'} 密钥`;
   bindAuth();
   bindRooms();
   bindProfile();
