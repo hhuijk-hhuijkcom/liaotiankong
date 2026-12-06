@@ -18,8 +18,9 @@ test('未知房间返回空，默认房间为 Gitee 聊天室', () => {
   assert.equal(defaultRoom().branch, 'master');
 });
 
-test('Gitee 默认聊天室每天 3 点清理且单文件上限 20MB', () => {
-  assert.equal(defaultRoom().autoPurgeHour, 3);
+test('Gitee 默认聊天室每小时清理且单文件上限 20MB', () => {
+  assert.equal(defaultRoom().autoPurgeMinutes, 60);
+  assert.equal(defaultRoom().autoPurgeHour, undefined);
   assert.equal(roomMaxFileSize(defaultRoom()), 20 * 1024 * 1024);
   assert.equal(roomMaxFileSize(findRoom('room1')), CONFIG.maxFileSize);
 });

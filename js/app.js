@@ -1,12 +1,12 @@
-﻿﻿import { CONFIG, findRoom, defaultRoom, roomLabel, roomMaxFileSize } from './config.js?v=20261206a';
-import { createClient, fileToBase64 } from './api.js?v=20261206a';
-import { Session } from './store.js?v=20261206a';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261206a';
+﻿﻿import { CONFIG, findRoom, defaultRoom, roomLabel, roomMaxFileSize } from './config.js?v=20261206b';
+import { createClient, fileToBase64 } from './api.js?v=20261206b';
+import { Session } from './store.js?v=20261206b';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261206b';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261206a';
+} from './chat.js?v=20261206b';
 
 const $ = (s) => document.querySelector(s);
 
@@ -260,8 +260,18 @@ function setConn(state) {
 const PURGE_KEY = 'openchat_purge_at::';
 let purgeRunning = false;
 
-function purgeBoundary(hour) {
+function purgeBoundary() {
   const now = new Date();
+  const minutes = room.autoPurgeMinutes;
+  if (minutes) {
+    // 按本地时间从 0 点起取整：60 分钟即每小时整点，30 分钟即每半点
+    const step = Math.max(1, minutes) * 60000;
+    const midnight = new Date(now);
+    midnight.setHours(0, 0, 0, 0);
+    const steps = Math.floor((now.getTime() - midnight.getTime()) / step);
+    return new Date(midnight.getTime() + steps * step);
+  }
+  const hour = room.autoPurgeHour;
   const b = new Date(now);
   b.setHours(hour, 0, 0, 0);
   if (now < b) b.setDate(b.getDate() - 1);
@@ -271,9 +281,9 @@ function purgeBoundary(hour) {
 // 只清理「上一次 3 点之前」的消息，账号与永久存放区不受影响；
 // 多个浏览器同时触发也安全（已清理的记录不会重复处理）
 async function maybeAutoPurge() {
-  const hour = room.autoPurgeHour;
-  if (hour === undefined || hour === null || !api || !me || purgeRunning) return;
-  const boundary = purgeBoundary(hour);
+  const enabled = room.autoPurgeMinutes != null || room.autoPurgeHour != null;
+  if (!enabled || !api || !me || purgeRunning) return;
+  const boundary = purgeBoundary();
   const key = PURGE_KEY + room.id;
   let done = '';
   try { done = localStorage.getItem(key) || ''; } catch {}
