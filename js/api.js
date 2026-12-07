@@ -1,6 +1,6 @@
-import { CONFIG, defaultRoom } from './config.js?v=20261207p';
-import { hashPassword, normalizeUser } from './chat.js?v=20261207p';
-import { dmFolder, dmFile, pointerOf } from './dm.js?v=20261207p';
+import { CONFIG, defaultRoom } from './config.js?v=20261207q';
+import { hashPassword, normalizeUser } from './chat.js?v=20261207q';
+import { dmFolder, dmFile, pointerOf, parsePointer } from './dm.js?v=20261207q';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -420,6 +420,29 @@ export class RepoAPI {
     try { await this.removeFile(dmFile(user, peer)); } catch {}
   }
 
+  async removeDmRaw(user, name) {
+    try { await this.removeFile(`${dmFolder(user)}/${name}`); } catch {}
+  }
+
+  /**
+   * 删掉 user 文件夹里与 peer 相关的全部文件：
+   * - 名字就叫 <peer>.json 的（记录本体）
+   * - 内容是“定位”指向 peer/user 的（比如被改成 1 的那个）
+   */
+  async removeDmArtifacts(user, peer) {
+    const names = await this.listDmFolder(user);
+    const norm = (x) => String(x || '').toLowerCase();
+    for (const name of names) {
+      let related = norm(name) === `${norm(peer)}.json`;
+      if (!related) {
+        const raw = await this.readDmRaw(user, name);
+        const ptr = raw && raw.text ? parsePointer(raw.text) : null;
+        if (ptr) related = norm(ptr.owner) === norm(peer) && norm(ptr.peer) === norm(user);
+      }
+      if (related) await this.removeDmRaw(user, name);
+    }
+  }
+
   /** 读取一段私聊的记录（先看自己的，再看对方的） */
   async readDmRecord(meName, peerName) {
     const orNull = async (owner, peer) => {
@@ -490,8 +513,8 @@ export class RepoAPI {
         }
       }
     }
-    await this.deleteDmFiles(meName, peerName);
-    await this.deleteDmFiles(peerName, meName);
+    await this.removeDmArtifacts(meName, peerName);
+    await this.removeDmArtifacts(peerName, meName);
     stat.files = 2;
     return stat;
   }

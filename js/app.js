@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207p';
-import { createClient, fileToBase64 } from './api.js?v=20261207p';
-import { Session } from './store.js?v=20261207p';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207p';
-import { parsePointer } from './dm.js?v=20261207p';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207q';
+import { createClient, fileToBase64 } from './api.js?v=20261207q';
+import { Session } from './store.js?v=20261207q';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207q';
+import { parsePointer } from './dm.js?v=20261207q';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207p';
+} from './chat.js?v=20261207q';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207p';
+} from './media-store.js?v=20261207q';
 
 
 const $ = (s) => document.querySelector(s);
@@ -2568,6 +2568,11 @@ function leaveDmPassive(msg) {
   if (dmClosed) return;
   dmClosed = true;
   stopPolling();
+  if (api && me && dmPeer) {
+    // 对方那边已经没了，自己这份残留也删掉，免得刷新后又自动进去
+    api.removeDmArtifacts(me.username, dmPeer).catch(() => {});
+    api.removeDmArtifacts(dmPeer, me.username).catch(() => {});
+  }
   try { localStorage.removeItem(MSG_CACHE_PREFIX + cacheScope()); } catch {}
   try { localStorage.removeItem(OUTBOX_KEY); } catch {}
   showToast(msg || '单独聊天室已被对方关闭', 'info');
@@ -2609,59 +2614,34 @@ async function exitDm() {
   backToRoom();
 }
 
-/* ===== 收到邀请：自己文件夹里出现“不是我这条”的文件就进去 ===== */
-const DM_INVITE_FRESH_MS = 2 * 60 * 60 * 1000;
+/* ===== 自己文件夹里还有私聊：刷新/重开就自动进去，只能靠“退出”结束 ===== */
 let dmInviteBusy = false;
 
-async function findIncomingInvite() {
-  const files = await api.listDmFolder(me.username);
-  for (const name of files) {
-    if (name === `${me.username}.json`) continue;          // 这是我发给别人的记录
-    const peer = name.replace(/\.json$/, '');
-    const rec = await api.readDmRecord(me.username, peer);
-    if (!rec) continue;                                     // 定位文件/脏文件，跳过
-    const from = String(rec.data.from || '').toLowerCase();
-    const to = String(rec.data.to || '').toLowerCase();
-    if (from === String(me.username).toLowerCase()) continue;   // 自己发起的
-    if (to !== String(me.username).toLowerCase()) continue;
-    const ts = Date.parse(rec.data.createdAt || '');
-    if (Number.isFinite(ts) && Date.now() - ts > DM_INVITE_FRESH_MS) continue;
-    return { peer: rec.data.from || peer, record: rec };
-  }
-  return null;
-}
-
 async function checkDmInvites() {
-  if (isDm || !api || !me || dmInviteBusy || dmClosed) return;
+  if (isDm || !api || !me || dmInviteBusy || dmClosed || dmClosing) return;
   dmInviteBusy = true;
   try {
     const files = await api.listDmFolder(me.username);
     if (!files.length) return;
-    const mineKey = String(me.username).toLowerCase();
-    const seen = new Set(readSeen());
-    let invite = null;
+
+    const mineLower = String(me.username).toLowerCase();
+    let found = null;
     for (const name of files) {
-      if (name.toLowerCase() === `${mineKey}.json`) continue;   // 这是我发给别人的
       const entry = await resolveDmEntry(name, me.username);
-      if (!entry) { continue; }
+      if (!entry) continue;
       const from = String(entry.record.data.from || '').toLowerCase();
       const to = String(entry.record.data.to || '').toLowerCase();
-      if (from !== mineKey && to === mineKey && !seen.has(entry.peer)) {
-        const ts = Date.parse(entry.record.data.createdAt || '');
-        if (!Number.isFinite(ts) || Date.now() - ts <= DM_INVITE_FRESH_MS) {
-          invite = { peer: entry.record.data.from || entry.peer };
-          seen.add(entry.peer);
-          break;
-        }
-        seen.add(entry.peer);
-      }
+      if (from !== mineLower && to !== mineLower) continue;   // 跟我无关的残留
+      found = { peer: entry.record.data.from && from !== mineLower ? entry.record.data.from : (entry.record.data.to || entry.peer) };
+      break;
     }
-    writeSeen([...seen]);
-    if (!invite) return;
+    if (!found) return;
+
     const ta = $('#textInput');
     if (ta && ta.value.trim()) return;      // 正在打字不打断，下一轮再来
-    showToast(`${invite.peer} 创建了单独聊天室，正在进入…`, 'success');
-    setTimeout(() => jumpToDm(invite.peer), 700);
+    showToast(`正在进入与 ${found.peer} 的单独聊天室…`, 'success');
+    stopPolling();                       // 只跳一次，别重复触发
+    setTimeout(() => jumpToDm(found.peer), 500);
   } finally {
     dmInviteBusy = false;
   }
