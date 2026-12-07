@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207h';
-import { createClient, fileToBase64 } from './api.js?v=20261207h';
-import { Session } from './store.js?v=20261207h';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207h';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207i';
+import { createClient, fileToBase64 } from './api.js?v=20261207i';
+import { Session } from './store.js?v=20261207i';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207i';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207h';
+} from './chat.js?v=20261207i';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207h';
-import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207h';
+} from './media-store.js?v=20261207i';
+import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207i';
 
 const $ = (s) => document.querySelector(s);
 
@@ -1065,6 +1065,7 @@ function flashMessage(id) {
 
 function sendMessage() {
   if (!api || !me) return;
+  if (isDm && dmClosed) { showToast('单独聊天室已被对方关闭', 'error'); return; }
   const ta = $('#textInput');
   const text = ta.value.trim();
   if (!text && pendingFiles.length === 0) return;
@@ -1364,6 +1365,8 @@ function startPolling() {
     const startedAt = now;
     (async () => {
       try {
+        if (isDm) await checkDmAlive();
+        if (dmClosed) return;
         await maybeAutoPurge();
         await loadMessages(false);
         dmTick += 1;
@@ -2380,9 +2383,56 @@ function setupDmHeader() {
   bar.querySelector('#dmExitBtn').addEventListener('click', exitDm);
 }
 
+function backToRoom() {
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete('dm');
+    url.searchParams.delete('peer');
+    url.searchParams.set('room', room.id);
+    location.replace(url.toString());
+  } catch {
+    location.replace(`?room=${encodeURIComponent(room.id)}`);
+  }
+}
+
+/** 对方退出并把私聊删掉后，我们这边自动跟出来（不删任何东西） */
+let dmClosed = false;
+function leaveDmPassive(msg) {
+  if (dmClosed) return;
+  dmClosed = true;
+  stopPolling();
+  try { localStorage.removeItem(MSG_CACHE_PREFIX + cacheScope()); } catch {}
+  try { localStorage.removeItem(OUTBOX_KEY); } catch {}
+  showToast(msg || '单独聊天室已被对方关闭', 'info');
+  setTimeout(backToRoom, 1400);
+}
+
+/** 每轮轮询检查：私聊目录还在不在 */
+async function checkDmAlive() {
+  if (!isDm || dmClosed || !api) return;
+  if (dmClosing) return;
+  try {
+    const file = await api.getFile(`${CONFIG.dmDir}/${dmKey}/_meta.json`);
+    if (!file) leaveDmPassive('对方已退出，单独聊天室已关闭');
+  } catch (err) {
+    if (err && err.status === 404) {
+      // 再确认一次目录，避免个别接口抽风误判
+      try {
+        const list = await api.listDir(`${CONFIG.dmDir}/${dmKey}`);
+        if (!Array.isArray(list) || !list.length) leaveDmPassive('对方已退出，单独聊天室已关闭');
+      } catch (e2) {
+        if (e2 && e2.status === 404) leaveDmPassive('对方已退出，单独聊天室已关闭');
+      }
+    }
+  }
+}
+
+let dmClosing = false;
+
 async function exitDm() {
   const ok = window.confirm('退出后将删除这个单独聊天室的所有聊天记录和附件，且对方也看不到，确定吗？');
   if (!ok) return;
+  dmClosing = true;
   const btn = document.getElementById('dmExitBtn');
   if (btn) { btn.disabled = true; btn.textContent = '正在删除…'; }
   try {
@@ -2394,19 +2444,12 @@ async function exitDm() {
     writeSeen(seen);
     showToast('已退出并删除该单独聊天室', 'success');
   } catch (err) {
+    dmClosing = false;
     showToast('删除失败：' + ((err && err.message) || '网络异常'), 'error');
     if (btn) { btn.disabled = false; btn.textContent = '退出聊天室'; }
     return;
   }
-  try {
-    const url = new URL(location.href);
-    url.searchParams.delete('dm');
-    url.searchParams.delete('peer');
-    url.searchParams.set('room', room.id);
-    location.replace(url.toString());
-  } catch {
-    location.replace(`?room=${encodeURIComponent(room.id)}`);
-  }
+  backToRoom();
 }
 
 /** 轮询时检查：有没有别人新建的、发给我的单独聊天室 */
