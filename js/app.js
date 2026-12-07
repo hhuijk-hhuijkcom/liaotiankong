@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207j';
-import { createClient, fileToBase64 } from './api.js?v=20261207j';
-import { Session } from './store.js?v=20261207j';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207j';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207k';
+import { createClient, fileToBase64 } from './api.js?v=20261207k';
+import { Session } from './store.js?v=20261207k';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207k';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207j';
+} from './chat.js?v=20261207k';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207j';
-import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207j';
+} from './media-store.js?v=20261207k';
+import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207k';
 
 const $ = (s) => document.querySelector(s);
 
@@ -245,6 +245,7 @@ async function enterApp() {
   paintTopAvatar();
   bindDm();
   fillDmPeer();
+  if (!isDm) checkDmInvites();
   await maybeAutoPurge();
   loadMessages(true);
   startPolling();
@@ -1346,7 +1347,6 @@ function bindSendRecovery() {
 let pollBusy = false;
 let pollSlowUntil = 0;
 let pollSkip = 0;
-let dmTick = 0;
 
 function startPolling() {
   stopPolling();
@@ -1369,8 +1369,7 @@ function startPolling() {
         if (dmClosed) return;
         await maybeAutoPurge();
         await loadMessages(false);
-        dmTick += 1;
-        if (dmTick % 4 === 0) await checkDmInvites();
+        if (!isDm) await checkDmInvites();
       } finally {
         pollBusy = false;
         // 一次拉取超过 4 秒，说明网很慢：暂停 3 个周期再试，避免把上行带宽占满
@@ -2292,7 +2291,6 @@ function bindRooms() {
 
 /* ===== 单独聊天室：创建、进入、自动受邀、退出删除 ===== */
 const DM_SEEN_KEY = `openchat_dm_seen::${room.id}`;
-const DM_BASE_KEY = `openchat_dm_base::${room.id}`;
 
 function readSeen() {
   try {
@@ -2563,32 +2561,46 @@ async function exitDm() {
 }
 
 /** 轮询时检查：有没有别人新建的、发给我的单独聊天室 */
+const DM_INVITE_FRESH_MS = 2 * 60 * 60 * 1000;   // 只认 2 小时内创建的，避免把老房间当成新邀请
+let dmInviteBusy = false;
+
 async function checkDmInvites() {
-  if (isDm || !api || !me) return;
-  let keys = [];
-  try { keys = await api.listDmKeys(); } catch { return; }
-  const mine = keys.filter((k) => dmKeyHasUser(k, me.username));
-  const seen = new Set(readSeen());
-  const fresh = mine.filter((k) => !seen.has(k));
-  mine.forEach((k) => seen.add(k));
-  writeSeen([...seen]);
+  if (isDm || !api || !me || dmInviteBusy || dmClosed) return;
+  dmInviteBusy = true;
+  try {
+    let keys = [];
+    try { keys = await api.listDmKeys(); } catch { return; }
+    const mineKey = String(me.username).toLowerCase();
+    const mine = keys.filter((k) => dmKeyHasUser(k, me.username));
+    const seen = new Set(readSeen());
+    const unseen = mine.filter((k) => !seen.has(k));
+    if (!unseen.length) return;
 
-  // 第一次运行只记基线，不把历史遗留的私聊当成新邀请
-  if (!localStorage.getItem(DM_BASE_KEY)) {
-    try { localStorage.setItem(DM_BASE_KEY, '1'); } catch {}
-    return;
+    // 自己已经处在另一个单独聊天室里，就不要被拽走
+    const already = await findUserDm(me.username).catch(() => null);
+
+    const ta = $('#textInput');
+    if (ta && ta.value.trim()) return;      // 正在打字就先不打断，下一轮再说
+
+    for (const k of unseen.slice().reverse()) {
+      if (already && already.key !== k) continue;      // 已经在别的私聊里，不打断
+      const meta = await dmMetaOf(k);
+      if (!meta) { seen.add(k); continue; }                                     // 目录残留，跳过
+      if (String(meta.createdBy || '').toLowerCase() === mineKey) { seen.add(k); continue; }  // 自己建的
+      const ts = Date.parse(meta.createdAt || '');
+      if (Number.isFinite(ts) && Date.now() - ts > DM_INVITE_FRESH_MS) { seen.add(k); continue; }
+
+      const other = (meta.members || []).find((n) => String(n).toLowerCase() !== mineKey) || '';
+      seen.add(k);
+      writeSeen([...seen]);
+      showToast(`${other || '对方'} 创建了单独聊天室，正在进入…`, 'success');
+      setTimeout(() => jumpToDm(k, other), 700);
+      return;
+    }
+    writeSeen([...seen]);
+  } finally {
+    dmInviteBusy = false;
   }
-  if (!fresh.length) return;
-
-  const ta = $('#textInput');
-  if (ta && ta.value.trim()) return;      // 正在打字就不要把人拽走
-
-  const key = fresh[fresh.length - 1];
-  const meta = await api.readDmMeta(key);
-  const other = (meta && (meta.members || []).find(
-    (n) => String(n).toLowerCase() !== me.username.toLowerCase())) || '';
-  showToast(`${other || '有人'} 创建了单独聊天室，正在进入…`, 'success');
-  setTimeout(() => jumpToDm(key, other), 700);
 }
 
 function fillDmPeer() {

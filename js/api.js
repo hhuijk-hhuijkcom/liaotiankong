@@ -1,5 +1,5 @@
-import { CONFIG, defaultRoom } from './config.js?v=20261207j';
-import { hashPassword, normalizeUser } from './chat.js?v=20261207j';
+import { CONFIG, defaultRoom } from './config.js?v=20261207k';
+import { hashPassword, normalizeUser } from './chat.js?v=20261207k';
 
 function bytesToBase64(bytes) {
   let bin = '';
