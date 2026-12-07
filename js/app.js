@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207l';
-import { createClient, fileToBase64 } from './api.js?v=20261207l';
-import { Session } from './store.js?v=20261207l';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207l';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207m';
+import { createClient, fileToBase64 } from './api.js?v=20261207m';
+import { Session } from './store.js?v=20261207m';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207m';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207l';
+} from './chat.js?v=20261207m';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207l';
-import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207l';
+} from './media-store.js?v=20261207m';
+import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207m';
 
 const $ = (s) => document.querySelector(s);
 
@@ -525,7 +525,7 @@ function renderMessage(m) {
   return `<div class="msg ${isMe ? 'me' : ''}${m._failed ? ' msg-failed' : ''}" data-id="${escapeHtml(m.id)}">
     ${avatarHtml(m.author)}
     <div class="msg-body">
-      <div class="msg-meta"><span class="msg-author">${isMe ? '我' : escapeHtml(m.author || '未知')}</span><span>${formatTime(m.time)}</span>${replyBtn}</div>
+      <div class="msg-meta"><span class="msg-author" data-user="${escapeHtml(m.author || '')}">${isMe ? '我' : escapeHtml(m.author || '未知')}</span><span>${formatTime(m.time)}</span>${replyBtn}</div>
       ${textHtml}
       ${attHtml}
       ${statusHtml}
@@ -1544,6 +1544,12 @@ function applySettings(next) {
 }
 
 function bindSettings() {
+  try {
+    const v = document.querySelector('script[type="module"][src*="app.js"]');
+    const mm = v && v.getAttribute('src').match(/v=(\d+[a-z]?)/);
+    const el = document.getElementById('appVersion');
+    if (el) el.textContent = mm ? mm[1] : '未知';
+  } catch {}
   const openBtn = $('#settingsBtn'); if (openBtn) openBtn.addEventListener('click', openSettings);
   const closeBtn = $('#settingsClose'); if (closeBtn) closeBtn.addEventListener('click', closeSettings);
   const modal = $('#settingsModal');
@@ -2383,6 +2389,14 @@ function dmSheetMarkup(name, state) {
 
 /** 点别人头像弹出来的操作面板 */
 function openDmSheet(author) {
+  try {
+    openDmSheetInner(author);
+  } catch (err) {
+    showToast('打开单独聊天面板失败：' + ((err && err.message) || '未知错误'), 'error');
+  }
+}
+
+function openDmSheetInner(author) {
   const name = String(author || '').trim();
   if (!name || (me && name.toLowerCase() === me.username.toLowerCase())) return;
   closeDmSheet();
@@ -2632,17 +2646,31 @@ function fillDmPeer() {
   }).catch(() => {});
 }
 
+let dmTapAt = 0;
+
+function onDmAvatarTap(e) {
+  const t = e.target;
+  const hit = t && t.closest ? (t.closest('.avatar[data-user]') || t.closest('.msg-author[data-user]')) : null;
+  if (!hit) return;
+  const now = Date.now();
+  if (now - dmTapAt < 500) return;      // click 与 pointerup 只认一次
+  dmTapAt = now;
+  const name = hit.getAttribute('data-user');
+  if (!name) return;
+  if (me && String(name).toLowerCase() === String(me.username).toLowerCase()) {
+    showToast('这是你自己的头像，点对方的头像可以发起单独聊天', 'info');
+    return;
+  }
+  openDmSheet(name);
+}
+
 function bindDm() {
   setupDmHeader();
-  const box = $('#messages');
-  if (box) {
-    box.addEventListener('click', (e) => {
-      const av = e.target.closest && e.target.closest('.avatar[data-user]');
-      if (!av) return;
-      e.stopPropagation();
-      openDmSheet(av.getAttribute('data-user'));
-    });
-  }
+  // 绑在 document 上做事件委托：消息重绘、换容器都不影响；click 不灵时还有 pointerup 兜底
+  if (document.__dmBound) return;
+  document.__dmBound = true;
+  document.addEventListener('click', onDmAvatarTap, true);
+  document.addEventListener('pointerup', onDmAvatarTap, true);
 }
 
 function bindApp() {

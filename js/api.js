@@ -1,6 +1,6 @@
-import { CONFIG, defaultRoom } from './config.js?v=20261207l';
-import { hashPassword, normalizeUser } from './chat.js?v=20261207l';
-import { invitePathOf, inviteDirOf } from './dm.js?v=20261207l';
+import { CONFIG, defaultRoom } from './config.js?v=20261207m';
+import { hashPassword, normalizeUser } from './chat.js?v=20261207m';
+import { invitePathOf, inviteDirOf } from './dm.js?v=20261207m';
 
 function bytesToBase64(bytes) {
   let bin = '';
