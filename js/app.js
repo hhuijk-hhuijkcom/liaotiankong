@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207n';
-import { createClient, fileToBase64 } from './api.js?v=20261207n';
-import { Session } from './store.js?v=20261207n';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207n';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207o';
+import { createClient, fileToBase64 } from './api.js?v=20261207o';
+import { Session } from './store.js?v=20261207o';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207o';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207n';
+} from './chat.js?v=20261207o';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207n';
-import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207n';
+} from './media-store.js?v=20261207o';
+import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207o';
 
 const $ = (s) => document.querySelector(s);
 
@@ -2410,7 +2410,10 @@ function openDmSheetInner(author) {
   mask.className = 'dm-sheet';
   mask.id = 'dmSheet';
   mask.innerHTML = dmSheetMarkup(name, { busy: false, hint: '', label: '与他/她创建单独聊天室', disabled: false });
+  const ae = document.activeElement;
+  if (ae && typeof ae.blur === 'function' && ae.tagName !== 'BODY') ae.blur();
   document.body.appendChild(mask);
+  dmSheetOpenedAt = Date.now();
 
   const apply = (state, jump) => {
     dmSheetJump = jump || null;
@@ -2468,7 +2471,11 @@ function openDmSheetInner(author) {
 
   const btn = mask.querySelector('#dmCreateBtn');
   btn.addEventListener('click', onClickCreate);
-  mask.addEventListener('click', (e) => { if (e.target === mask) closeDmSheet(); });
+  mask.addEventListener('click', (e) => {
+    if (e.target !== mask) return;
+    if (Date.now() - dmSheetOpenedAt < 350) return;   // 防止弹出瞬间的“幽灵点击”把它关掉
+    closeDmSheet();
+  });
   mask.querySelector('#dmCancelBtn').addEventListener('click', closeDmSheet);
 
   // 后台查两边的文件夹，能抢先提示的就先提示
@@ -2650,13 +2657,14 @@ function fillDmPeer() {
 }
 
 let dmTapAt = 0;
+let dmSheetOpenedAt = 0;
 
 function onDmAvatarTap(e) {
   const t = e.target;
   const hit = t && t.closest ? (t.closest('.avatar[data-user]') || t.closest('.msg-author[data-user]')) : null;
   if (!hit) return;
   const now = Date.now();
-  if (now - dmTapAt < 500) return;      // click 与 pointerup 只认一次
+  if (now - dmTapAt < 400) return;      // 同一次点击不要重复触发
   dmTapAt = now;
   const name = hit.getAttribute('data-user');
   if (!name) return;
@@ -2673,7 +2681,6 @@ function bindDm() {
   if (document.__dmBound) return;
   document.__dmBound = true;
   document.addEventListener('click', onDmAvatarTap, true);
-  document.addEventListener('pointerup', onDmAvatarTap, true);
 }
 
 function bindApp() {
