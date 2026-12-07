@@ -1107,8 +1107,9 @@ function sendMessage() {
 
 /* ===== 发送队列：弱网下的自动重发 + 分步上传 ===== */
 const OPTIMISTIC_CLEAR_MS = 3000;   // 3 秒后收起「发送中」，避免弱网一直转圈
-const OUTBOX_KEY = `openchat_outbox::${room.id}`;
-const outboxBlobKey = (id, i) => `outbox::${room.id}::${id}::${i}`;
+// 按当前会话隔离，私聊的待发消息不会串到公共聊天室（反之亦然）
+const OUTBOX_KEY = `openchat_outbox::${cacheScope()}`;
+const outboxBlobKey = (id, i) => `outbox::${cacheScope()}::${id}::${i}`;
 const processingIds = new Set();
 let retryTimer = null;
 let retryDelay = 3000;
@@ -2386,6 +2387,8 @@ async function exitDm() {
   if (btn) { btn.disabled = true; btn.textContent = '正在删除…'; }
   try {
     await api.deleteDmAll(dmKey);
+    try { localStorage.removeItem(MSG_CACHE_PREFIX + cacheScope()); } catch {}
+    try { localStorage.removeItem(OUTBOX_KEY); } catch {}
     const seen = readSeen();
     seen.push(dmKey);
     writeSeen(seen);
