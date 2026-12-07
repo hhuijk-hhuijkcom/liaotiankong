@@ -1,6 +1,6 @@
-import { CONFIG, defaultRoom } from './config.js?v=20261207o';
-import { hashPassword, normalizeUser } from './chat.js?v=20261207o';
-import { invitePathOf, inviteDirOf } from './dm.js?v=20261207o';
+import { CONFIG, defaultRoom } from './config.js?v=20261207p';
+import { hashPassword, normalizeUser } from './chat.js?v=20261207p';
+import { dmFolder, dmFile, pointerOf } from './dm.js?v=20261207p';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -157,7 +157,7 @@ export class RepoAPI {
    */
   async putFileSafe(path, base64Content, message, opts = {}) {
     let lastErr = null;
-    let knownSha = this._shaCache.get(path);
+    let knownSha = opts.sha || this._shaCache.get(path);
     const isNew = !!opts.isNew;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       // 已知 sha（或确认是新文件）就直接写，省一次 GET
@@ -375,127 +375,124 @@ export class RepoAPI {
   }
 
   /* ===== 单独聊天室（两人私聊）=====
-   * 邀请/占用：dm/<接收人>/<发起人>.json  —— 文件夹是接收人，文件名是发起人
-   * 聊天内容：dm/<两人标记>/<YYYY-MM-DD>.json
+   * dm/<发起人>/<接收人>.json  = 记录本体（from/to/messages）
+   * dm/<接收人>/<发起人>.json  = 定位文件，内容就是上面那条路径
    */
-  /** 读某个人文件夹里的所有邀请，返回对方标记列表；文件夹不存在就返回空 */
-  async listInvites(user) {
+
+  /** 列某人文件夹里的文件名（文件夹不存在返回空，不报错） */
+  async listDmFolder(user) {
     try {
-      const list = await this.listDir(inviteDirOf(user));
-      return list
-        .filter((x) => x && x.type === 'file' && /\.json$/.test(x.name))
-        .map((x) => x.name.replace(/\.json$/, ''));
+      const list = await this.listDir(dmFolder(user));
+      return list.filter((x) => x && x.type === 'file').map((x) => x.name);
     } catch {
       return [];
     }
   }
 
-  async readInvite(owner, other) {
+  async readDmFile(user, peer) {
     try {
-      const file = await this.getFile(invitePathOf(owner, other));
-      if (!file || !file.text) return null;
-      return JSON.parse(file.text);
-    } catch {
-      return null;
-    }
-  }
-
-  /** 写邀请（已存在就保持原样，不覆盖别人写的） */
-  async writeInvite(owner, other, payload) {
-    const path = invitePathOf(owner, other);
-    try {
-      const exist = await this.getFile(path);
-      if (exist && exist.text) return false;
-    } catch {}
-    const body = JSON.stringify(payload || {}, null, 2);
-    try {
-      await this.putFileSafe(path, utf8ToBase64(body), `dm invite: ${owner} <- ${other}`, { isNew: true });
-      return true;
+      const file = await this.getFile(dmFile(user, peer));
+      if (!file) return null;
+      return { sha: file.sha, text: file.text || '' };
     } catch (err) {
-      // 409/422 说明刚被别人抢先写了，视为已存在
-      if (err && (err.status === 409 || err.status === 422)) return false;
-      throw err;
+      if (err && err.status === 404) return null;   // 真的没有
+      throw err;                                    // 网络/权限等问题，交给上层判断
     }
   }
 
-  async readInviteToken(owner, token) {
+  async writeDmFile(user, peer, text, sha) {
+    const path = dmFile(user, peer);
+    return this.putFileSafe(path, utf8ToBase64(text), `dm: ${user} -> ${peer}`, { isNew: !sha, sha });
+  }
+
+  /** 按任意文件名读（兼容别人改过名字的定位文件，比如叫 1） */
+  async readDmRaw(user, name) {
     try {
-      const file = await this.getFile(`${inviteDirOf(owner)}/${token}.json`);
-      if (!file || !file.text) return null;
-      return JSON.parse(file.text);
+      const file = await this.getFile(`${dmFolder(user)}/${name}`);
+      if (!file) return null;
+      return { sha: file.sha, text: file.text || '' };
     } catch {
       return null;
     }
   }
 
-  async removeInviteToken(owner, token) {
-    try { await this.removeFile(`${inviteDirOf(owner)}/${token}.json`); } catch {}
+  async deleteDmFiles(user, peer) {
+    try { await this.removeFile(dmFile(user, peer)); } catch {}
   }
 
-  async removeInvite(owner, other) {
-    try { await this.removeFile(invitePathOf(owner, other)); } catch {}
-  }
-
-  async readDmMeta(key) {
-    try {
-      const file = await this.getFile(`${CONFIG.dmDir}/${key}/_meta.json`);
-      if (!file || !file.text) return null;
-      return JSON.parse(file.text);
-    } catch {
+  /** 读取一段私聊的记录（先看自己的，再看对方的） */
+  async readDmRecord(meName, peerName) {
+    const orNull = async (owner, peer) => {
+      const f = await this.readDmFile(owner, peer);
+      if (!f) return null;
+      try {
+        const data = JSON.parse(f.text || '{}');
+        if (data && typeof data === 'object' && (data.from || data.to)) {
+          if (!Array.isArray(data.messages)) data.messages = [];
+          return { owner, peer, sha: f.sha, data };
+        }
+      } catch {}
       return null;
-    }
-  }
-
-  /** 已存在就返回 false；不存在则写入成员信息 */
-  async ensureDm(key, members, createdBy) {
-    const existing = await this.readDmMeta(key);
-    if (existing) return false;
-    const meta = {
-      key,
-      members: members.slice(0, 2),
-      createdBy: createdBy || members[0],
-      createdAt: new Date().toISOString()
     };
-    await this.putFileSafe(`${CONFIG.dmDir}/${key}/_meta.json`,
-      utf8ToBase64(JSON.stringify(meta, null, 2)), `dm: create ${key}`, { isNew: true });
-    return true;
+    return (await orNull(meName, peerName)) || (await orNull(peerName, meName));
   }
 
-  /** 彻底删除一个单独聊天室：邀请文件、消息、以及消息里的附件 */
-  async deleteDmAll(key) {
-    const dir = `${CONFIG.dmDir}/${key}`;
-    const stat = { messages: 0, files: 0, media: 0 };
-    const ids = new Set();
-    let members = [];
-    try {
-      const meta = await this.readDmMeta(key);
-      if (meta && Array.isArray(meta.members)) members = meta.members.slice(0, 2);
-    } catch {}
-    try {
-      const list = await this.listDir(dir);
-      for (const item of list) {
-        if (!item || item.type === 'dir') continue;
-        if (item.name.endsWith('.json') && item.name !== '_meta.json') {
-          try {
-            const text = await this.getRawText(`${dir}/${item.name}`);
-            const arr = JSON.parse(text || '[]');
-            if (Array.isArray(arr)) {
-              stat.messages += arr.length;
-              arr.forEach((m) => { if (m && m.id) ids.add(m.id); });
-            }
-          } catch {}
+  /** 我发起：写记录本 + 给对方写一条定位 */
+  async createDm(meName, peerName) {
+    const now = new Date().toISOString();
+    const data = { from: meName, to: peerName, createdAt: now, messages: [] };
+    await this.writeDmFile(meName, peerName, JSON.stringify(data, null, 2));
+    const pointer = pointerOf(meName, peerName);
+    await this.putFileSafe(dmFile(peerName, meName), utf8ToBase64(pointer), `dm locate: ${peerName} <- ${meName}`, { isNew: true })
+      .catch(async () => {
+        // 已经存在就覆盖成最新路径
+        const exist = await this.readDmFile(peerName, meName);
+        if (exist) await this.writeDmFile(peerName, meName, pointer, exist.sha);
+      });
+    return data;
+  }
+
+  /** 往记录里追加一条消息（按 id 去重/覆盖），带一次冲突重试 */
+  async appendDmMessage(owner, peer, msg) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const cur = await this.readDmFile(owner, peer);
+      let data = null;
+      if (cur) {
+        try { data = JSON.parse(cur.text || '{}'); } catch { data = null; }
+      }
+      if (!data || typeof data !== 'object') {
+        data = { from: owner, to: peer, createdAt: new Date().toISOString(), messages: [] };
+      }
+      if (!Array.isArray(data.messages)) data.messages = [];
+      const i = data.messages.findIndex((m) => m && m.id === msg.id);
+      if (i >= 0) data.messages[i] = msg; else data.messages.push(msg);
+      if (data.messages.length > 2000) data.messages = data.messages.slice(-2000);
+      try {
+        await this.writeDmFile(owner, peer, JSON.stringify(data, null, 2), cur && cur.sha);
+        return data;
+      } catch (err) {
+        if (err && (err.status === 409 || err.status === 422 || err.status === 404)) continue;
+        throw err;
+      }
+    }
+    throw new Error('写入私聊记录失败，请重试');
+  }
+
+  /** 退出：记录、两边定位文件、消息里的附件全部删掉 */
+  async deleteDmAll(meName, peerName) {
+    const stat = { messages: 0, media: 0, files: 0 };
+    const rec = await this.readDmRecord(meName, peerName);
+    if (rec && rec.data && Array.isArray(rec.data.messages)) {
+      stat.messages = rec.data.messages.length;
+      for (const m of rec.data.messages) {
+        if (m && m.id) {
+          try { stat.media += await this.deleteTree(`${CONFIG.mediaDir}/${m.id}`); } catch {}
         }
       }
-    } catch {}
-    for (const id of ids) {
-      try { stat.media += await this.deleteTree(`${CONFIG.mediaDir}/${id}`); } catch {}
     }
-    stat.files = await this.deleteTree(dir);
-    // 两边文件夹里的邀请文件一起清掉，避免残留把对方一直锁住
-    if (members.length === 2) {
-      await this.removeInvite(members[0], members[1]);
-      await this.removeInvite(members[1], members[0]);
-    }
+    await this.deleteDmFiles(meName, peerName);
+    await this.deleteDmFiles(peerName, meName);
+    stat.files = 2;
     return stat;
   }
 
