@@ -27,6 +27,16 @@ export function dmDir(key) {
   return `${CONFIG.dmDir}/${key}`;
 }
 
+/** 某个人的“邀请夹”：dm/<他/她的标记>/，里面每个 <对方标记>.json 表示一段私聊关系 */
+export function inviteDirOf(user) {
+  return `${CONFIG.dmDir}/${safeToken(user)}`;
+}
+
+/** 邀请文件路径：dm/<接收人>/<发起人>.json（发起人写在文件名上，接收人写在文件夹上） */
+export function invitePathOf(owner, other) {
+  return `${inviteDirOf(owner)}/${safeToken(other)}.json`;
+}
+
 export function dmMetaPath(key) {
   return `${CONFIG.dmDir}/${key}/_meta.json`;
 }

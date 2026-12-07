@@ -1,5 +1,6 @@
-import { CONFIG, defaultRoom } from './config.js?v=20261207k';
-import { hashPassword, normalizeUser } from './chat.js?v=20261207k';
+import { CONFIG, defaultRoom } from './config.js?v=20261207l';
+import { hashPassword, normalizeUser } from './chat.js?v=20261207l';
+import { invitePathOf, inviteDirOf } from './dm.js?v=20261207l';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -373,14 +374,66 @@ export class RepoAPI {
     throw lastErr;
   }
 
-  /* ===== 单独聊天室（两人私聊）===== */
-  async listDmKeys() {
+  /* ===== 单独聊天室（两人私聊）=====
+   * 邀请/占用：dm/<接收人>/<发起人>.json  —— 文件夹是接收人，文件名是发起人
+   * 聊天内容：dm/<两人标记>/<YYYY-MM-DD>.json
+   */
+  /** 读某个人文件夹里的所有邀请，返回对方标记列表；文件夹不存在就返回空 */
+  async listInvites(user) {
     try {
-      const list = await this.listDir(CONFIG.dmDir);
-      return list.filter((x) => x && x.type === 'dir').map((x) => x.name);
+      const list = await this.listDir(inviteDirOf(user));
+      return list
+        .filter((x) => x && x.type === 'file' && /\.json$/.test(x.name))
+        .map((x) => x.name.replace(/\.json$/, ''));
     } catch {
       return [];
     }
+  }
+
+  async readInvite(owner, other) {
+    try {
+      const file = await this.getFile(invitePathOf(owner, other));
+      if (!file || !file.text) return null;
+      return JSON.parse(file.text);
+    } catch {
+      return null;
+    }
+  }
+
+  /** 写邀请（已存在就保持原样，不覆盖别人写的） */
+  async writeInvite(owner, other, payload) {
+    const path = invitePathOf(owner, other);
+    try {
+      const exist = await this.getFile(path);
+      if (exist && exist.text) return false;
+    } catch {}
+    const body = JSON.stringify(payload || {}, null, 2);
+    try {
+      await this.putFileSafe(path, utf8ToBase64(body), `dm invite: ${owner} <- ${other}`, { isNew: true });
+      return true;
+    } catch (err) {
+      // 409/422 说明刚被别人抢先写了，视为已存在
+      if (err && (err.status === 409 || err.status === 422)) return false;
+      throw err;
+    }
+  }
+
+  async readInviteToken(owner, token) {
+    try {
+      const file = await this.getFile(`${inviteDirOf(owner)}/${token}.json`);
+      if (!file || !file.text) return null;
+      return JSON.parse(file.text);
+    } catch {
+      return null;
+    }
+  }
+
+  async removeInviteToken(owner, token) {
+    try { await this.removeFile(`${inviteDirOf(owner)}/${token}.json`); } catch {}
+  }
+
+  async removeInvite(owner, other) {
+    try { await this.removeFile(invitePathOf(owner, other)); } catch {}
   }
 
   async readDmMeta(key) {
@@ -408,11 +461,16 @@ export class RepoAPI {
     return true;
   }
 
-  /** 彻底删除一个单独聊天室：消息、元信息、以及消息里的附件 */
+  /** 彻底删除一个单独聊天室：邀请文件、消息、以及消息里的附件 */
   async deleteDmAll(key) {
     const dir = `${CONFIG.dmDir}/${key}`;
     const stat = { messages: 0, files: 0, media: 0 };
     const ids = new Set();
+    let members = [];
+    try {
+      const meta = await this.readDmMeta(key);
+      if (meta && Array.isArray(meta.members)) members = meta.members.slice(0, 2);
+    } catch {}
     try {
       const list = await this.listDir(dir);
       for (const item of list) {
@@ -433,6 +491,11 @@ export class RepoAPI {
       try { stat.media += await this.deleteTree(`${CONFIG.mediaDir}/${id}`); } catch {}
     }
     stat.files = await this.deleteTree(dir);
+    // 两边文件夹里的邀请文件一起清掉，避免残留把对方一直锁住
+    if (members.length === 2) {
+      await this.removeInvite(members[0], members[1]);
+      await this.removeInvite(members[1], members[0]);
+    }
     return stat;
   }
 

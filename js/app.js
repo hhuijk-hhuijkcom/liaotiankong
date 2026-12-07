@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207k';
-import { createClient, fileToBase64 } from './api.js?v=20261207k';
-import { Session } from './store.js?v=20261207k';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207k';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207l';
+import { createClient, fileToBase64 } from './api.js?v=20261207l';
+import { Session } from './store.js?v=20261207l';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207l';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207k';
+} from './chat.js?v=20261207l';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207k';
-import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207k';
+} from './media-store.js?v=20261207l';
+import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207l';
 
 const $ = (s) => document.querySelector(s);
 
@@ -2335,26 +2335,36 @@ function forgetDmMeta(key) {
   dmMetaCache.delete(key);
 }
 
-/** 某个人现在是否已经在某个单独聊天室里 */
-async function findUserDm(username) {
-  const target = String(username || '').toLowerCase();
-  let keys = [];
-  try { keys = await api.listDmKeys(); } catch { return null; }
-  for (const k of keys) {
-    const meta = await dmMetaOf(k);
-    if (!meta) continue;
-    const members = (meta.members || []).map((x) => String(x).toLowerCase());
-    if (members.includes(target)) return { key: k, meta };
+/**
+ * 读某个人的文件夹 dm/<他>/<对方>.json，返回有效条目。
+ * 聊天房间已经不在了（被对方退出删掉）就把这条邀请清掉，避免一直锁着。
+ */
+async function inspectUserDm(username) {
+  if (!username || !api) return [];
+  let toks = [];
+  try { toks = await api.listInvites(username); } catch { return []; }
+  const out = [];
+  for (const tok of toks) {
+    let info = null;
+    try { info = await api.readInviteToken(username, tok); } catch { info = null; }
+    if (!info || !info.key) { api.removeInviteToken(username, tok).catch(() => {}); continue; }
+    const meta = await dmMetaOf(info.key);
+    if (!meta) {
+      // 房间没了：清掉残留，谁也别被它锁住
+      api.removeInviteToken(username, tok).catch(() => {});
+      if (info.from) api.removeInvite(username, info.from).catch(() => {});
+      if (info.to) api.removeInvite(info.to, username).catch(() => {});
+      continue;
+    }
+    out.push({ token: tok, key: info.key, from: info.from, to: info.to, createdAt: info.createdAt });
   }
-  return null;
+  return out;
 }
 
-/** 面板上“回到已有私聊”的目标（点按钮时直接跳过去） */
-let dmSheetJump = null;
-
-function otherMember(meta, selfName) {
-  const me_ = String(selfName || '').toLowerCase();
-  return ((meta && meta.members) || []).find((n) => String(n).toLowerCase() !== me_) || '';
+/** 我和某人的私聊是否已存在 */
+function dmEntryBetween(entries, selfName, otherName) {
+  const other = String(otherName || '').toLowerCase();
+  return entries.find((e) => String(e.from).toLowerCase() === other || String(e.to).toLowerCase() === other) || null;
 }
 
 function dmSheetMarkup(name, state) {
@@ -2385,10 +2395,6 @@ function openDmSheet(author) {
   mask.innerHTML = dmSheetMarkup(name, { busy: false, hint: '', label: '与他/她创建单独聊天室', disabled: false });
   document.body.appendChild(mask);
 
-  const btn = mask.querySelector('#dmCreateBtn');
-  mask.addEventListener('click', (e) => { if (e.target === mask) closeDmSheet(); });
-  mask.querySelector('#dmCancelBtn').addEventListener('click', closeDmSheet);
-
   const apply = (state, jump) => {
     dmSheetJump = jump || null;
     const card = mask.querySelector('.dm-sheet-card');
@@ -2408,20 +2414,27 @@ function openDmSheet(author) {
     b.disabled = true;
     b.textContent = '正在创建…';
     try {
-      // 进门前再确认一次，避免并发或缓存过期
-      const myBusy = await findUserDm(me.username);
-      if (myBusy && myBusy.key !== key) {
+      // 创建前再核对一次两边的文件夹
+      const [myEntries, peerEntries] = await Promise.all([inspectUserDm(me.username), inspectUserDm(name)]);
+      const mine = dmEntryBetween(myEntries, me.username, name);
+      if (mine) { closeDmSheet(); jumpToDm(mine.key, name); return; }
+      if (myEntries.length) {
+        const taken = myEntries[0];
         apply(
           { busy: false, hint: '你已经在另一个单独聊天室里了，同一时间只能有一个', label: '回到我的单独聊天室', disabled: false },
-          { key: myBusy.key, peer: otherMember(myBusy.meta, me.username) }
+          { key: taken.key, peer: peerNameOf(taken, me.username) }
         );
         return;
       }
-      const busyNow = await findUserDm(name);
-      if (busyNow && busyNow.key !== key) {
+      if (peerEntries.length) {
         apply({ busy: true, hint: 'TA 已经在单独聊天室里了，暂时不能发起', label: 'TA 已在单独聊天室中', disabled: true });
         return;
       }
+
+      const now = new Date().toISOString();
+      // 先在两边文件夹里各写一条（谁都能看到占用），失败就不建房间
+      await api.writeInvite(name, me.username, { from: me.username, to: name, key, createdAt: now });
+      await api.writeInvite(me.username, name, { from: me.username, to: name, key, createdAt: now });
       await api.ensureDm(key, [me.username, name], me.username);
       forgetDmMeta(key);
       const seen = readSeen();
@@ -2436,34 +2449,40 @@ function openDmSheet(author) {
     }
   }
 
+  const btn = mask.querySelector('#dmCreateBtn');
   btn.addEventListener('click', onClickCreate);
+  mask.addEventListener('click', (e) => { if (e.target === mask) closeDmSheet(); });
+  mask.querySelector('#dmCancelBtn').addEventListener('click', closeDmSheet);
 
-  // 后台查一下：我 / TA 是不是已经在别的单独聊天室里
+  // 后台查两边的文件夹，能抢先提示的就先提示
   (async () => {
     if (!api) return;
-    let mine = null;
-    let theirs = null;
-    try { mine = await findUserDm(me.username); } catch { mine = null; }
-    if (mine && mine.key !== key) {
+    const [myEntries, peerEntries] = await Promise.all([inspectUserDm(me.username), inspectUserDm(name)]);
+    const mine = dmEntryBetween(myEntries, me.username, name);
+    if (mine) {
+      apply({ busy: false, hint: '你们已经有一个单独聊天室了', label: '进入单独聊天室', disabled: false }, { key: mine.key, peer: name });
+      return;
+    }
+    if (myEntries.length) {
+      const taken = myEntries[0];
       apply(
         { busy: false, hint: '你已经在另一个单独聊天室里了，同一时间只能有一个', label: '回到我的单独聊天室', disabled: false },
-        { key: mine.key, peer: otherMember(mine.meta, me.username) }
+        { key: taken.key, peer: peerNameOf(taken, me.username) }
       );
       return;
     }
-    if (mine && mine.key === key) {
-      apply({ busy: false, hint: '你们已经有一个单独聊天室了', label: '进入单独聊天室', disabled: false }, { key, peer: name });
-      return;
+    if (peerEntries.length) {
+      apply({ busy: true, hint: 'TA 已经在单独聊天室里了，暂时不能发起', label: 'TA 已在单独聊天室中', disabled: true });
     }
-    try { theirs = await findUserDm(name); } catch { theirs = null; }
-    if (!theirs) return;
-    if (theirs.key === key) {
-      apply({ busy: false, hint: '你们已经有一个单独聊天室了', label: '进入单独聊天室', disabled: false }, { key, peer: name });
-      return;
-    }
-    // 对方正和别人单独聊：不允许再发起
-    apply({ busy: true, hint: 'TA 已经在单独聊天室里了，暂时不能发起', label: 'TA 已在单独聊天室中', disabled: true });
   })();
+}
+
+/** 从邀请记录里取出“另一方”的真实用户名 */
+function peerNameOf(entry, selfName) {
+  const me_ = String(selfName || '').toLowerCase();
+  if (entry && String(entry.from).toLowerCase() !== me_) return entry.from || '';
+  if (entry && String(entry.to).toLowerCase() !== me_) return entry.to || '';
+  return '';
 }
 
 function closeDmSheet() {
@@ -2509,6 +2528,11 @@ function leaveDmPassive(msg) {
   if (dmClosed) return;
   dmClosed = true;
   stopPolling();
+  if (api && me && dmPeer) {
+    // 房间被对方删了，自己这边残留的邀请标记也清掉，别继续占着两边
+    api.removeInvite(dmPeer, me.username).catch(() => {});
+    api.removeInvite(me.username, dmPeer).catch(() => {});
+  }
   try { localStorage.removeItem(MSG_CACHE_PREFIX + cacheScope()); } catch {}
   try { localStorage.removeItem(OUTBOX_KEY); } catch {}
   showToast(msg || '单独聊天室已被对方关闭', 'info');
@@ -2541,6 +2565,7 @@ async function exitDm() {
   const ok = window.confirm('退出后将删除这个单独聊天室的所有聊天记录和附件，且对方也看不到，确定吗？');
   if (!ok) return;
   dmClosing = true;
+  stopPolling();
   const btn = document.getElementById('dmExitBtn');
   if (btn) { btn.disabled = true; btn.textContent = '正在删除…'; }
   try {
@@ -2568,33 +2593,26 @@ async function checkDmInvites() {
   if (isDm || !api || !me || dmInviteBusy || dmClosed) return;
   dmInviteBusy = true;
   try {
-    let keys = [];
-    try { keys = await api.listDmKeys(); } catch { return; }
+    // 只读自己用户名文件夹：dm/<我>/<发起人>.json，没有这个文件夹就是 404，直接不管
+    const entries = await inspectUserDm(me.username);
+    if (!entries.length) return;
     const mineKey = String(me.username).toLowerCase();
-    const mine = keys.filter((k) => dmKeyHasUser(k, me.username));
     const seen = new Set(readSeen());
-    const unseen = mine.filter((k) => !seen.has(k));
+    const incoming = entries.filter((e) => String(e.from || '').toLowerCase() !== mineKey);
+    const unseen = incoming.filter((e) => !seen.has(e.key));
     if (!unseen.length) return;
-
-    // 自己已经处在另一个单独聊天室里，就不要被拽走
-    const already = await findUserDm(me.username).catch(() => null);
 
     const ta = $('#textInput');
     if (ta && ta.value.trim()) return;      // 正在打字就先不打断，下一轮再说
 
-    for (const k of unseen.slice().reverse()) {
-      if (already && already.key !== k) continue;      // 已经在别的私聊里，不打断
-      const meta = await dmMetaOf(k);
-      if (!meta) { seen.add(k); continue; }                                     // 目录残留，跳过
-      if (String(meta.createdBy || '').toLowerCase() === mineKey) { seen.add(k); continue; }  // 自己建的
-      const ts = Date.parse(meta.createdAt || '');
-      if (Number.isFinite(ts) && Date.now() - ts > DM_INVITE_FRESH_MS) { seen.add(k); continue; }
-
-      const other = (meta.members || []).find((n) => String(n).toLowerCase() !== mineKey) || '';
-      seen.add(k);
+    for (const e of unseen.slice().reverse()) {
+      const ts = Date.parse(e.createdAt || '');
+      if (Number.isFinite(ts) && Date.now() - ts > DM_INVITE_FRESH_MS) { seen.add(e.key); continue; }
+      const other = peerNameOf(e, me.username);
+      seen.add(e.key);
       writeSeen([...seen]);
       showToast(`${other || '对方'} 创建了单独聊天室，正在进入…`, 'success');
-      setTimeout(() => jumpToDm(k, other), 700);
+      setTimeout(() => jumpToDm(e.key, other), 700);
       return;
     }
     writeSeen([...seen]);
