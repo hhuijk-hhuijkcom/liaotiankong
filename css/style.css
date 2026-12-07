@@ -792,3 +792,53 @@ button { font-family: inherit; cursor: pointer; }
 /* ===== 弱网：排队重发状态 ===== */
 .msg-status.waiting { color: var(--text-soft); }
 .msg-status.waiting .retry-btn { margin-left: 6px; }
+
+/* ===== 单独聊天室 ===== */
+.app.dm-mode { grid-template-rows: auto auto 1fr auto; }
+.dm-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 14px; font-size: 13px;
+  background: linear-gradient(180deg, rgba(99,102,241,.14), rgba(99,102,241,.05));
+  border-bottom: 1px solid var(--border); color: var(--text);
+}
+.dm-bar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-bar-title b { font-weight: 700; }
+.dm-exit {
+  flex: none; font-size: 12.5px; font-weight: 600; padding: 6px 12px;
+  border-radius: 999px; border: 1px solid rgba(239,68,68,.5);
+  background: rgba(239,68,68,.10); color: #ef4444;
+}
+.dm-exit:disabled { opacity: .6; }
+
+/* 头像点击后的操作面板 */
+.avatar[data-user] { cursor: pointer; }
+.dm-sheet {
+  position: fixed; inset: 0; z-index: 120;
+  background: rgba(6, 8, 12, .45);
+  display: flex; align-items: flex-end; justify-content: center;
+  padding: 16px;
+}
+.dm-sheet-card {
+  width: min(420px, 100%);
+  background: var(--bg-elev); border-radius: 16px; padding: 16px 14px 12px;
+  box-shadow: 0 18px 50px rgba(0,0,0,.28);
+  display: flex; flex-direction: column; gap: 8px;
+  animation: dmSheetIn .18s ease;
+}
+@keyframes dmSheetIn { from { opacity: 0; transform: translateY(14px); } }
+.dm-sheet-head { display: flex; align-items: center; gap: 10px; padding: 4px 4px 10px; }
+.dm-sheet-avatar {
+  width: 40px; height: 40px; border-radius: 50%; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 700; font-size: 16px;
+}
+.dm-sheet-name { font-size: 15px; font-weight: 700; color: var(--text); }
+.dm-sheet-btn {
+  padding: 12px; border-radius: 12px; font-size: 14.5px; font-weight: 600;
+  border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+}
+.dm-sheet-btn.primary {
+  border-color: transparent; color: #fff;
+  background: linear-gradient(180deg, #6d70f6, var(--brand-strong));
+}
+.dm-sheet-btn:disabled { opacity: .7; }

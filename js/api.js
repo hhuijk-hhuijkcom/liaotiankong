@@ -1,5 +1,5 @@
-import { CONFIG, defaultRoom } from './config.js?v=20261207g';
-import { hashPassword, normalizeUser } from './chat.js?v=20261207g';
+import { CONFIG, defaultRoom } from './config.js?v=20261207h';
+import { hashPassword, normalizeUser } from './chat.js?v=20261207h';
 
 function bytesToBase64(bytes) {
   let bin = '';
@@ -131,6 +131,8 @@ export class RepoAPI {
     this.owner = target.owner;
     this.repo = target.repo;
     this.branch = branch || target.branch || 'main';
+    // 消息目录：普通聊天室用 chat/messages，单独聊天室用 chat/dm/<两人标记>
+    this.messagesDir = target.messagesDir || CONFIG.messagesDir;
     this._shaCache = new Map();   // path -> 最新 sha，省掉“先读再写”的一次往返
     this._dayCache = new Map();   // path -> 已解析的消息数组
     this._writeChain = Promise.resolve();
@@ -283,7 +285,7 @@ export class RepoAPI {
 
   // ===== 消息 =====
   async loadRecentMessages(days) {
-    const files = await this.listDir(CONFIG.messagesDir);
+    const files = await this.listDir(this.messagesDir);
     const names = files
       .filter((f) => f.type === 'file' && f.name.endsWith('.json'))
       .map((f) => f.name)
@@ -291,7 +293,7 @@ export class RepoAPI {
     const recent = names.slice(-days);
     // 最近几天并发读取（最多 3 个），单天失败不影响整体
     const texts = await mapLimit(recent, 3, async (name) => {
-      try { return await this.getRawText(`${CONFIG.messagesDir}/${name}`); } catch { return null; }
+      try { return await this.getRawText(`${this.messagesDir}/${name}`); } catch { return null; }
     });
     const all = [];
     for (const text of texts) {
@@ -309,7 +311,7 @@ export class RepoAPI {
    * 弱网优化：sha 缓存命中时只发一次 PUT，省掉“先 GET 再 PUT”的往返。
    */
   async appendMessage(day, msg) {
-    const path = `${CONFIG.messagesDir}/${day}.json`;
+    const path = `${this.messagesDir}/${day}.json`;
     let lastErr = null;
     let file = null;
 
@@ -369,6 +371,69 @@ export class RepoAPI {
       }
     }
     throw lastErr;
+  }
+
+  /* ===== 单独聊天室（两人私聊）===== */
+  async listDmKeys() {
+    try {
+      const list = await this.listDir(CONFIG.dmDir);
+      return list.filter((x) => x && x.type === 'dir').map((x) => x.name);
+    } catch {
+      return [];
+    }
+  }
+
+  async readDmMeta(key) {
+    try {
+      const file = await this.getFile(`${CONFIG.dmDir}/${key}/_meta.json`);
+      if (!file || !file.text) return null;
+      return JSON.parse(file.text);
+    } catch {
+      return null;
+    }
+  }
+
+  /** 已存在就返回 false；不存在则写入成员信息 */
+  async ensureDm(key, members, createdBy) {
+    const existing = await this.readDmMeta(key);
+    if (existing) return false;
+    const meta = {
+      key,
+      members: members.slice(0, 2),
+      createdBy: createdBy || members[0],
+      createdAt: new Date().toISOString()
+    };
+    await this.putFileSafe(`${CONFIG.dmDir}/${key}/_meta.json`,
+      utf8ToBase64(JSON.stringify(meta, null, 2)), `dm: create ${key}`, { isNew: true });
+    return true;
+  }
+
+  /** 彻底删除一个单独聊天室：消息、元信息、以及消息里的附件 */
+  async deleteDmAll(key) {
+    const dir = `${CONFIG.dmDir}/${key}`;
+    const stat = { messages: 0, files: 0, media: 0 };
+    const ids = new Set();
+    try {
+      const list = await this.listDir(dir);
+      for (const item of list) {
+        if (!item || item.type === 'dir') continue;
+        if (item.name.endsWith('.json') && item.name !== '_meta.json') {
+          try {
+            const text = await this.getRawText(`${dir}/${item.name}`);
+            const arr = JSON.parse(text || '[]');
+            if (Array.isArray(arr)) {
+              stat.messages += arr.length;
+              arr.forEach((m) => { if (m && m.id) ids.add(m.id); });
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+    for (const id of ids) {
+      try { stat.media += await this.deleteTree(`${CONFIG.mediaDir}/${id}`); } catch {}
+    }
+    stat.files = await this.deleteTree(dir);
+    return stat;
   }
 
   async uploadMedia(messageId, file, safeName) {

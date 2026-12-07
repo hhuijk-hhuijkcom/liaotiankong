@@ -36,6 +36,7 @@ export const CONFIG = {
   ],
   usersFile: 'chat/users.json',
   messagesDir: 'chat/messages',
+  dmDir: 'chat/dm',
   mediaDir: 'chat/media',
   avatarsDir: 'chat/avatars',
   vaultDir: 'vault/files',

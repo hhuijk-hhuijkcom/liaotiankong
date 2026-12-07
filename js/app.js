@@ -1,21 +1,43 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207g';
-import { createClient, fileToBase64 } from './api.js?v=20261207g';
-import { Session } from './store.js?v=20261207g';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207g';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207h';
+import { createClient, fileToBase64 } from './api.js?v=20261207h';
+import { Session } from './store.js?v=20261207h';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207h';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207g';
+} from './chat.js?v=20261207h';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207g';
+} from './media-store.js?v=20261207h';
+import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207h';
 
 const $ = (s) => document.querySelector(s);
 
 const room = findRoom(Session.getActiveRoom()) || defaultRoom();
 Session.setActiveRoom(room.id);
+
+/* ===== 单独聊天室（两人私聊）=====
+ * 通过 ?room=xx&dm=<两人标记>&peer=<对方用户名> 进入，
+ * 消息存在本聊天室仓库的 chat/dm/<两人标记>/ 下，和公共聊天室互不干扰。 */
+const urlParams = (() => {
+  try { return new URL(location.href).searchParams; } catch { return new URLSearchParams(''); }
+})();
+const dmKey = (urlParams.get('dm') || '').trim();
+const dmPeer = (urlParams.get('peer') || '').trim();
+const isDm = !!dmKey;
+
+/** 交给 API 客户端的目标：私聊时把消息目录换成 chat/dm/<标记> */
+function apiTarget() {
+  if (!isDm) return room;
+  return Object.assign({}, room, { messagesDir: `${CONFIG.dmDir}/${dmKey}` });
+}
+
+/** 消息本地缓存按“当前会话”区分，私聊不覆盖主聊天室 */
+function cacheScope() {
+  return isDm ? `dm:${dmKey}` : room.id;
+}
 
 let api = null;
 let me = null;
@@ -98,7 +120,7 @@ async function onAuthSubmit(e) {
   if (authMode === 'register' && password !== $('#password2').value) { showAuthError('两次输入的密码不一致'); return; }
   setAuthLoading(true);
   try {
-    const client = createClient(room, token);
+    const client = createClient(apiTarget(), token);
     await client.getUser();
     if (authMode === 'register') {
       await client.register(username, password);
@@ -124,7 +146,7 @@ async function resumeSession() {
   const username = Session.getUsername(room.id);
   if (!token || !username) return false;
   try {
-    const client = createClient(room, token);
+    const client = createClient(apiTarget(), token);
     await client.getUser();
     const users = await client.loadUsers();
     const rec = users.find((u) => u.username.toLowerCase() === username.toLowerCase());
@@ -183,7 +205,7 @@ async function tryAutoEnroll() {
   if (!roam) return false;
   if (Session.getToken(room.id)) return false;
   try {
-    const client = createClient(room, roam.token);
+    const client = createClient(apiTarget(), roam.token);
     await client.getUser();
     const users = await client.loadUsers();
     const exist = users.find((u) => u.username.toLowerCase() === roam.username.toLowerCase());
@@ -221,6 +243,8 @@ async function enterApp() {
   $('#currentUser').textContent = '@' + me.username;
   if (!usersLoaded) await loadUsersMap();
   paintTopAvatar();
+  bindDm();
+  fillDmPeer();
   await maybeAutoPurge();
   loadMessages(true);
   startPolling();
@@ -289,6 +313,7 @@ function purgeBoundary() {
 // 只清理「上一次 3 点之前」的消息，账号与永久存放区不受影响；
 // 多个浏览器同时触发也安全（已清理的记录不会重复处理）
 async function maybeAutoPurge() {
+  if (isDm) return;                      // 单独聊天室不参与每日清理
   const enabled = room.autoPurgeMinutes != null || room.autoPurgeHour != null;
   if (!enabled || !api || !me || purgeRunning) return;
   const boundary = purgeBoundary();
@@ -320,13 +345,13 @@ function saveMsgCache(msgs) {
         name: a.name, path: a.path, size: a.size, mime: a.mime, kind: a.kind
       }))
     }));
-    localStorage.setItem(MSG_CACHE_PREFIX + room.id, JSON.stringify({ t: Date.now(), msgs: slim }));
+    localStorage.setItem(MSG_CACHE_PREFIX + cacheScope(), JSON.stringify({ t: Date.now(), msgs: slim }));
   } catch {}
 }
 
 function readMsgCache() {
   try {
-    const raw = localStorage.getItem(MSG_CACHE_PREFIX + room.id);
+    const raw = localStorage.getItem(MSG_CACHE_PREFIX + cacheScope());
     if (!raw) return [];
     const data = JSON.parse(raw);
     return Array.isArray(data && data.msgs) ? data.msgs : [];
@@ -423,11 +448,12 @@ function paintTopAvatar() {
 }
 
 function avatarHtml(username) {
-  const path = avatarPathOf(username);
+  const name = String(username || '');
+  const path = avatarPathOf(name);
   if (path) {
-    return `<div class="avatar" style="background:${colorFor(username)}" data-avatar-path="${escapeHtml(path)}">${escapeHtml(initial(username))}</div>`;
+    return `<div class="avatar" data-user="${escapeHtml(name)}" title="${escapeHtml(name)}" style="background:${colorFor(name)}" data-avatar-path="${escapeHtml(path)}">${escapeHtml(initial(name))}</div>`;
   }
-  return `<div class="avatar" style="background:${colorFor(username)}">${escapeHtml(initial(username))}</div>`;
+  return `<div class="avatar" data-user="${escapeHtml(name)}" title="${escapeHtml(name)}" style="background:${colorFor(name)}">${escapeHtml(initial(name))}</div>`;
 }
 
 function renderMessage(m) {
@@ -1318,6 +1344,7 @@ function bindSendRecovery() {
 let pollBusy = false;
 let pollSlowUntil = 0;
 let pollSkip = 0;
+let dmTick = 0;
 
 function startPolling() {
   stopPolling();
@@ -1338,6 +1365,8 @@ function startPolling() {
       try {
         await maybeAutoPurge();
         await loadMessages(false);
+        dmTick += 1;
+        if (dmTick % 4 === 0) await checkDmInvites();
       } finally {
         pollBusy = false;
         // 一次拉取超过 4 秒，说明网很慢：暂停 3 个周期再试，避免把上行带宽占满
@@ -2201,6 +2230,8 @@ function switchRoom(id) {
   try {
     const url = new URL(location.href);
     url.searchParams.set('room', target.id);
+    url.searchParams.delete('dm');
+    url.searchParams.delete('peer');
     location.replace(url.toString());
   } catch {
     location.reload();
@@ -2253,6 +2284,179 @@ function bindRooms() {
   if (menu) menu.addEventListener('click', (e) => e.stopPropagation());
   document.addEventListener('click', () => toggleRoomMenu(false));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggleRoomMenu(false); });
+}
+
+/* ===== 单独聊天室：创建、进入、自动受邀、退出删除 ===== */
+const DM_SEEN_KEY = `openchat_dm_seen::${room.id}`;
+const DM_BASE_KEY = `openchat_dm_base::${room.id}`;
+
+function readSeen() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(DM_SEEN_KEY) || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+
+function writeSeen(list) {
+  try { localStorage.setItem(DM_SEEN_KEY, JSON.stringify([...new Set(list)].slice(-300))); } catch {}
+}
+
+function jumpToDm(key, peer) {
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('room', room.id);
+    url.searchParams.set('dm', key);
+    if (peer) url.searchParams.set('peer', peer); else url.searchParams.delete('peer');
+    location.href = url.toString();
+  } catch {
+    location.href = `?room=${encodeURIComponent(room.id)}&dm=${encodeURIComponent(key)}&peer=${encodeURIComponent(peer || '')}`;
+  }
+}
+
+/** 点别人头像弹出来的操作面板 */
+function openDmSheet(author) {
+  const name = String(author || '').trim();
+  if (!name || (me && name.toLowerCase() === me.username.toLowerCase())) return;
+  closeDmSheet();
+  const key = dmKeyFor(me.username, name);
+
+  const mask = document.createElement('div');
+  mask.className = 'dm-sheet';
+  mask.id = 'dmSheet';
+  mask.innerHTML = `
+    <div class="dm-sheet-card" role="dialog" aria-label="与 ${escapeHtml(name)} 互动">
+      <div class="dm-sheet-head">
+        <span class="dm-sheet-avatar" style="background:${colorFor(name)}">${escapeHtml(initial(name))}</span>
+        <span class="dm-sheet-name">@${escapeHtml(name)}</span>
+      </div>
+      <button type="button" class="dm-sheet-btn primary" id="dmCreateBtn">与他/她创建单独聊天室</button>
+      <button type="button" class="dm-sheet-btn" id="dmCancelBtn">取消</button>
+    </div>`;
+  document.body.appendChild(mask);
+  mask.addEventListener('click', (e) => { if (e.target === mask) closeDmSheet(); });
+  mask.querySelector('#dmCancelBtn').addEventListener('click', closeDmSheet);
+  mask.querySelector('#dmCreateBtn').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '正在创建…';
+    try {
+      await api.ensureDm(key, [me.username, name], me.username);
+      const seen = readSeen();
+      seen.push(key);
+      writeSeen(seen);
+      closeDmSheet();
+      jumpToDm(key, name);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = '与他/她创建单独聊天室';
+      showToast('创建失败：' + ((err && err.message) || '网络异常'), 'error');
+    }
+  });
+}
+
+function closeDmSheet() {
+  const el = document.getElementById('dmSheet');
+  if (el) el.remove();
+}
+
+/** 私聊页顶部：标题 + 退出并删除 */
+function setupDmHeader() {
+  if (!isDm) return;
+  const app = $('#app');
+  if (app) app.classList.add('dm-mode');
+  const brand = document.querySelector('.topbar .room-switch');
+  if (brand) brand.style.display = 'none';
+
+  if (document.querySelector('.dm-bar')) return;
+  const bar = document.createElement('div');
+  bar.className = 'dm-bar';
+  bar.innerHTML = `
+    <span class="dm-bar-title">与 <b>${escapeHtml(dmPeer || '对方')}</b> 的单独聊天室</span>
+    <button type="button" class="dm-exit" id="dmExitBtn">退出聊天室</button>`;
+  const header = document.querySelector('.topbar');
+  if (header && header.parentNode) header.parentNode.insertBefore(bar, header.nextSibling);
+
+  bar.querySelector('#dmExitBtn').addEventListener('click', exitDm);
+}
+
+async function exitDm() {
+  const ok = window.confirm('退出后将删除这个单独聊天室的所有聊天记录和附件，且对方也看不到，确定吗？');
+  if (!ok) return;
+  const btn = document.getElementById('dmExitBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '正在删除…'; }
+  try {
+    await api.deleteDmAll(dmKey);
+    const seen = readSeen();
+    seen.push(dmKey);
+    writeSeen(seen);
+    showToast('已退出并删除该单独聊天室', 'success');
+  } catch (err) {
+    showToast('删除失败：' + ((err && err.message) || '网络异常'), 'error');
+    if (btn) { btn.disabled = false; btn.textContent = '退出聊天室'; }
+    return;
+  }
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete('dm');
+    url.searchParams.delete('peer');
+    url.searchParams.set('room', room.id);
+    location.replace(url.toString());
+  } catch {
+    location.replace(`?room=${encodeURIComponent(room.id)}`);
+  }
+}
+
+/** 轮询时检查：有没有别人新建的、发给我的单独聊天室 */
+async function checkDmInvites() {
+  if (isDm || !api || !me) return;
+  let keys = [];
+  try { keys = await api.listDmKeys(); } catch { return; }
+  const mine = keys.filter((k) => dmKeyHasUser(k, me.username));
+  const seen = new Set(readSeen());
+  const fresh = mine.filter((k) => !seen.has(k));
+  mine.forEach((k) => seen.add(k));
+  writeSeen([...seen]);
+
+  // 第一次运行只记基线，不把历史遗留的私聊当成新邀请
+  if (!localStorage.getItem(DM_BASE_KEY)) {
+    try { localStorage.setItem(DM_BASE_KEY, '1'); } catch {}
+    return;
+  }
+  if (!fresh.length) return;
+
+  const ta = $('#textInput');
+  if (ta && ta.value.trim()) return;      // 正在打字就不要把人拽走
+
+  const key = fresh[fresh.length - 1];
+  const meta = await api.readDmMeta(key);
+  const other = (meta && (meta.members || []).find(
+    (n) => String(n).toLowerCase() !== me.username.toLowerCase())) || '';
+  showToast(`${other || '有人'} 创建了单独聊天室，正在进入…`, 'success');
+  setTimeout(() => jumpToDm(key, other), 700);
+}
+
+function fillDmPeer() {
+  if (!isDm || dmPeer || !api || !me) return;
+  api.readDmMeta(dmKey).then((meta) => {
+    const other = (meta && (meta.members || []).find(
+      (n) => String(n).toLowerCase() !== me.username.toLowerCase())) || '';
+    if (!other) return;
+    const b = document.querySelector('.dm-bar-title b');
+    if (b) b.textContent = other;
+  }).catch(() => {});
+}
+
+function bindDm() {
+  setupDmHeader();
+  const box = $('#messages');
+  if (box) {
+    box.addEventListener('click', (e) => {
+      const av = e.target.closest && e.target.closest('.avatar[data-user]');
+      if (!av) return;
+      e.stopPropagation();
+      openDmSheet(av.getAttribute('data-user'));
+    });
+  }
 }
 
 function bindApp() {
