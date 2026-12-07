@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207s';
-import { createClient, fileToBase64 } from './api.js?v=20261207s';
-import { Session } from './store.js?v=20261207s';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207s';
-import { parsePointer } from './dm.js?v=20261207s';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207t';
+import { createClient, fileToBase64 } from './api.js?v=20261207t';
+import { Session } from './store.js?v=20261207t';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207t';
+import { parsePointer } from './dm.js?v=20261207t';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207s';
+} from './chat.js?v=20261207t';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207s';
+} from './media-store.js?v=20261207t';
 
 
 const $ = (s) => document.querySelector(s);
@@ -2692,6 +2692,8 @@ let dmTapAtUnused = 0;
 
 function onDmAvatarTap(e) {
   const t = e.target;
+  // @面板、成员列表、已有的面板内部不触发单独聊天（点@面板的头像等于选人）
+  if (t && t.closest && (t.closest('#mentionPanel') || t.closest('#membersModal') || t.closest('.dm-sheet') || t.closest('.mention-panel'))) return;
   const hit = t && t.closest ? (t.closest('.avatar[data-user]') || t.closest('.msg-author[data-user]')) : null;
   if (!hit) return;
   const now = Date.now();
