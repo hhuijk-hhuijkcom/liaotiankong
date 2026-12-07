@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207r';
-import { createClient, fileToBase64 } from './api.js?v=20261207r';
-import { Session } from './store.js?v=20261207r';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207r';
-import { parsePointer } from './dm.js?v=20261207r';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207s';
+import { createClient, fileToBase64 } from './api.js?v=20261207s';
+import { Session } from './store.js?v=20261207s';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207s';
+import { parsePointer } from './dm.js?v=20261207s';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207r';
+} from './chat.js?v=20261207s';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207r';
+} from './media-store.js?v=20261207s';
 
 
 const $ = (s) => document.querySelector(s);
@@ -52,6 +52,8 @@ let authMode = 'login';
 let pendingFiles = [];
 let pollTimer = null;
 let lastSerialized = null;
+let seenIds = null;
+let seenScope = '';
 let serverMessages = [];
 let pendingMessages = [];
 const mediaCache = new Map();          // 内存里的 blob URL（本次会话）
@@ -366,6 +368,25 @@ function readMsgCache() {
   } catch { return []; }
 }
 
+function notifyMentions(msgs) {
+  const meName = me && me.username;
+  if (!meName || !Array.isArray(msgs)) return;
+  const scope = cacheScope();
+  if (seenScope !== scope) { seenScope = scope; seenIds = new Set(msgs.map((m) => m && m.id)); return; }
+  if (!seenIds) { seenIds = new Set(msgs.map((m) => m && m.id)); return; }
+  const re = new RegExp(`@${String(meName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i');
+  const hits = [];
+  for (const m of msgs) {
+    if (!m || !m.id || seenIds.has(m.id)) continue;
+    seenIds.add(m.id);
+    if (m.author === meName) continue;
+    if (re.test(String(m.text || ''))) hits.push(m);
+  }
+  if (!hits.length) return;
+  const who = hits[hits.length - 1].author || '对方';
+  showToast(hits.length > 1 ? `${who} 等 ${hits.length} 条消息 @了你` : `${who} 在 @你`, 'info');
+}
+
 async function loadMessages(scrollBottom) {
   if (!api || !me) return;
   try {
@@ -376,6 +397,7 @@ async function loadMessages(scrollBottom) {
     const changed = serialized !== lastSerialized;
     lastSerialized = serialized;
     serverMessages = merged;
+    notifyMentions(merged);
     saveMsgCache(merged);
     const serverIds = new Set(merged.map((m) => m.id));
     let pruned = false;
