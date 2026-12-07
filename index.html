@@ -6,7 +6,7 @@
   <title>hhuijk开放 · 聊天室</title>
   <meta name="description" content="加油">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%236366f1'/%3E%3Cpath d='M8 10h16a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H14l-4 4v-4H8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=20261207q">
+  <link rel="stylesheet" href="css/style.css?v=20261207r">
 </head>
 <body>
   <section id="authScreen" class="auth-screen">
@@ -94,6 +94,9 @@
           <span id="topAvatar" class="avatar avatar-xs" aria-hidden="true"></span>
           <span id="currentUser"></span>
         </button>
+        <button id="membersBtn" class="icon-btn" title="群聊成员" aria-label="群聊成员">
+          <svg viewBox="0 0 20 20" width="19" height="19"><circle cx="7.2" cy="7" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M2.6 16c0-2.5 2-4 4.6-4s4.6 1.5 4.6 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M13.4 5.2a2.2 2.2 0 0 1 0 4.2M14.6 12.2c1.7.4 2.8 1.7 2.8 3.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
         <button id="vaultBtn" class="icon-btn" title="永久存放" aria-label="永久存放">
           <svg viewBox="0 0 20 20" width="18" height="18"><path d="M3 6.5h14v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15.5v-9z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M2.5 3.5h15v3h-15z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.5 10.5h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </button>
@@ -130,12 +133,14 @@
           <svg viewBox="0 0 20 20" width="20" height="20"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         </button>
         <input id="fileInput" type="file" multiple hidden>
+        <button type="button" id="mentionBtn" class="icon-btn at-btn" title="提醒某人" aria-label="提醒某人">@</button>
         <button type="button" id="emojiBtn" class="icon-btn" title="表情" aria-label="表情">😀</button>
         <textarea id="textInput" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行…" aria-label="消息输入框"></textarea>
         <button type="submit" id="sendBtn" class="send-btn" aria-label="发送">
           <svg viewBox="0 0 20 20" width="18" height="18"><path d="M3 10l14-6-6 14-2-6-6-2z" fill="currentColor"/></svg>
         </button>
       </div>
+      <div id="mentionPanel" class="mention-panel is-hidden" role="dialog" aria-label="选择提醒的人"></div>
       <div id="emojiPanel" class="emoji-panel is-hidden" role="dialog" aria-label="表情"></div>
     </form>
   </div>
@@ -143,6 +148,19 @@
   <div id="lightbox" class="lightbox is-hidden" role="dialog" aria-label="预览">
     <button class="lightbox-close" aria-label="关闭">×</button>
     <div class="lightbox-content"></div>
+  </div>
+
+  <div id="membersModal" class="modal is-hidden" role="dialog" aria-label="群聊成员">
+    <div class="modal-card members-card">
+      <div class="modal-head">
+        <h2>群聊成员 <span id="membersCount" class="members-count"></span></h2>
+        <button id="membersClose" class="modal-close" aria-label="关闭">×</button>
+      </div>
+      <div class="members-search">
+        <input id="membersSearch" type="search" placeholder="搜索成员" autocomplete="off">
+      </div>
+      <div id="membersList" class="members-list"></div>
+    </div>
   </div>
 
   <div id="settingsModal" class="modal is-hidden" role="dialog" aria-label="设置">
@@ -227,6 +245,6 @@
 
   <div id="toast" class="toast is-hidden" role="status"></div>
 
-  <script type="module" src="js/app.js?v=20261207q"></script>
+  <script type="module" src="js/app.js?v=20261207r"></script>
 </body>
 </html>

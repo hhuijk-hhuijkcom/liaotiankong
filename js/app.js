@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207q';
-import { createClient, fileToBase64 } from './api.js?v=20261207q';
-import { Session } from './store.js?v=20261207q';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207q';
-import { parsePointer } from './dm.js?v=20261207q';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207r';
+import { createClient, fileToBase64 } from './api.js?v=20261207r';
+import { Session } from './store.js?v=20261207r';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207r';
+import { parsePointer } from './dm.js?v=20261207r';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207q';
+} from './chat.js?v=20261207r';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207q';
+} from './media-store.js?v=20261207r';
 
 
 const $ = (s) => document.querySelector(s);
@@ -249,6 +249,8 @@ async function enterApp() {
   if (!usersLoaded) await loadUsersMap();
   paintTopAvatar();
   bindDm();
+  bindMembers();
+  bindMention();
   fillDmPeer();
   if (!isDm) checkDmInvites();
   await maybeAutoPurge();
@@ -524,7 +526,7 @@ function renderMessage(m) {
     quoteHtml = `<div class="quote" data-quote-id="${escapeHtml(m.reply.id || '')}"><span class="quote-author">${escapeHtml(m.reply.author || '')}</span><span class="quote-text">${escapeHtml(m.reply.text || '')}</span></div>`;
   }
   const hasBubble = !!(m.text || quoteHtml);
-  const textHtml = hasBubble ? `<div class="bubble">${quoteHtml}${m.text ? `<span class="bubble-text">${escapeHtml(m.text)}</span>` : ''}</div>` : '';
+  const textHtml = hasBubble ? `<div class="bubble">${quoteHtml}${m.text ? `<span class="bubble-text">${textWithMentions(m.text, me && me.username)}</span>` : ''}</div>` : '';
   let statusHtml = '';
   if (m._pending) {
     const prog = m._uploadProgress ? `上传附件 ${m._uploadProgress}` : '发送中…';
@@ -535,7 +537,8 @@ function renderMessage(m) {
     statusHtml = `<div class="msg-status failed">发送失败 <button type="button" class="retry-btn" data-retry-id="${escapeHtml(m.id)}">重试</button></div>`;
   }
   const replyBtn = m._pending ? '' : `<button type="button" class="reply-action" data-reply-id="${escapeHtml(m.id)}" title="引用回复">引用</button>`;
-  return `<div class="msg ${isMe ? 'me' : ''}${m._failed ? ' msg-failed' : ''}" data-id="${escapeHtml(m.id)}">
+  const mentionedMe = !isMe && me && new RegExp(`@${String(me.username).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(String(m.text || ''));
+  return `<div class="msg ${isMe ? 'me' : ''}${m._failed ? ' msg-failed' : ''}${mentionedMe ? ' mention-me' : ''}" data-id="${escapeHtml(m.id)}">
     ${avatarHtml(m.author)}
     <div class="msg-body">
       <div class="msg-meta"><span class="msg-author" data-user="${escapeHtml(m.author || '')}">${isMe ? '我' : escapeHtml(m.author || '未知')}</span><span>${formatTime(m.time)}</span>${replyBtn}</div>
@@ -544,6 +547,16 @@ function renderMessage(m) {
       ${statusHtml}
     </div>
   </div>`;
+}
+
+/** 把 @某人 高亮出来；提到自己的那一条再单独标记 */
+function textWithMentions(text, selfName) {
+  const esc = escapeHtml(text || '');
+  const self = String(selfName || '').toLowerCase();
+  return esc.replace(/(^|[\s\u00a0])@([^\s@<>]{1,32})/g, (all, pre, name) => {
+    const isMe = self && name.toLowerCase() === self;
+    return `${pre}<span class="mention${isMe ? ' mention-me' : ''}">@${name}</span>`;
+  });
 }
 
 function isNearBottom(box, threshold = 80) {
@@ -2677,6 +2690,178 @@ function bindDm() {
   if (document.__dmBound) return;
   document.__dmBound = true;
   document.addEventListener('click', onDmAvatarTap, true);
+}
+
+/* ===== 群聊成员（类似 QQ 的成员列表）===== */
+let membersAll = [];
+
+function memberLetter(name) {
+  const ch = String(name || '').trim().charAt(0);
+  if (!ch) return '#';
+  const up = ch.toUpperCase();
+  return /[A-Z]/.test(up) ? up : '#';
+}
+
+function renderMembers(keyword) {
+  const box = $('#membersList');
+  if (!box) return;
+  const k = String(keyword || '').trim().toLowerCase();
+  const items = membersAll.filter((n) => !k || String(n).toLowerCase().includes(k));
+  const cnt = $('#membersCount');
+  if (cnt) cnt.textContent = `(${membersAll.length})`;
+  if (!items.length) {
+    box.innerHTML = '<div class="members-empty">没有找到成员</div>';
+    return;
+  }
+  let html = '';
+  let letter = '';
+  for (const name of items) {
+    const L = memberLetter(name);
+    if (L !== letter) { letter = L; html += `<div class="member-group">${L}</div>`; }
+    const isMe = me && String(name).toLowerCase() === String(me.username).toLowerCase();
+    html += `<button type="button" class="member-row" data-user="${escapeHtml(name)}">
+      ${avatarHtml(name)}
+      <span class="member-name">${escapeHtml(name)}</span>
+      ${isMe ? '<span class="member-tag">我</span>' : '<span class="member-hint">单独聊天</span>'}
+    </button>`;
+  }
+  box.innerHTML = html;
+  box.querySelectorAll('[data-avatar-path]').forEach((el) => paintAvatar(el, el.getAttribute('data-user')));
+}
+
+async function openMembers() {
+  const modal = $('#membersModal');
+  if (!modal) return;
+  modal.classList.remove('is-hidden');
+  const box = $('#membersList');
+  if (box) box.innerHTML = '<div class="members-empty">加载中…</div>';
+  try {
+    const users = await api.loadUsers();
+    membersAll = users.map((u) => u.username).filter(Boolean)
+      .sort((a, b) => String(a).localeCompare(String(b), 'zh-Hans-CN'));
+  } catch {
+    membersAll = [];
+  }
+  renderMembers($('#membersSearch') ? $('#membersSearch').value : '');
+}
+
+function bindMembers() {
+  const btn = $('#membersBtn');
+  const modal = $('#membersModal');
+  if (!btn || !modal) return;
+  btn.addEventListener('click', () => { toggleEmojiPanel(false); closeMentionPanel(); openMembers(); });
+  $('#membersClose').addEventListener('click', () => modal.classList.add('is-hidden'));
+  modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('is-hidden'); });
+  const search = $('#membersSearch');
+  if (search) search.addEventListener('input', () => renderMembers(search.value));
+  const list = $('#membersList');
+  if (list) {
+    list.addEventListener('click', (e) => {
+      const row = e.target.closest && e.target.closest('.member-row');
+      if (!row) return;
+      const name = row.getAttribute('data-user');
+      if (!name) return;
+      if (me && String(name).toLowerCase() === String(me.username).toLowerCase()) {
+        showToast('这是你自己', 'info');
+        return;
+      }
+      modal.classList.add('is-hidden');
+      openDmSheet(name);
+    });
+  }
+}
+
+/* ===== @ 提醒 ===== */
+let mentionStart = -1;
+
+function closeMentionPanel() {
+  const p = $('#mentionPanel');
+  if (p) p.classList.add('is-hidden');
+  mentionStart = -1;
+}
+
+function renderMentionPanel(keyword) {
+  const panel = $('#mentionPanel');
+  if (!panel) return;
+  const k = String(keyword || '').trim().toLowerCase();
+  const items = membersAll.filter((n) => !k || String(n).toLowerCase().includes(k)).slice(0, 30);
+  if (!items.length) {
+    panel.innerHTML = '<div class="mention-empty">没有匹配的成员</div>';
+  } else {
+    panel.innerHTML = items.map((name) => {
+      const isMe = me && String(name).toLowerCase() === String(me.username).toLowerCase();
+      return `<button type="button" class="mention-row" data-user="${escapeHtml(name)}">
+        ${avatarHtml(name)}<span class="mention-name">${escapeHtml(name)}</span>${isMe ? '<span class="member-tag">我</span>' : ''}
+      </button>`;
+    }).join('');
+    panel.querySelectorAll('[data-avatar-path]').forEach((el) => paintAvatar(el, el.getAttribute('data-user')));
+  }
+  panel.classList.remove('is-hidden');
+}
+
+async function ensureMembersLoaded() {
+  if (membersAll.length) return;
+  try {
+    const users = await api.loadUsers();
+    membersAll = users.map((u) => u.username).filter(Boolean)
+      .sort((a, b) => String(a).localeCompare(String(b), 'zh-Hans-CN'));
+  } catch {}
+}
+
+async function openMentionPanel(keyword) {
+  await ensureMembersLoaded();
+  renderMentionPanel(keyword);
+}
+
+function insertMention(name) {
+  const ta = $('#textInput');
+  if (!ta) return;
+  const caret = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
+  const start = mentionStart >= 0 ? mentionStart : caret;
+  const before = ta.value.slice(0, start);
+  const after = ta.value.slice(caret);
+  ta.value = `${before}@${name} ${after}`;
+  const pos = (before + `@${name} `).length;
+  ta.focus();
+  try { ta.setSelectionRange(pos, pos); } catch {}
+  closeMentionPanel();
+  autoGrow();
+}
+
+function bindMention() {
+  const btn = $('#mentionBtn');
+  const ta = $('#textInput');
+  const panel = $('#mentionPanel');
+  if (!btn || !ta || !panel) return;
+
+  btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    toggleEmojiPanel(false);
+    if (!panel.classList.contains('is-hidden')) { closeMentionPanel(); return; }
+    const caret = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
+    const head = ta.value.slice(0, caret);
+    const m = head.match(/(^|[\s\u00a0])@([^\s@]{0,24})$/);
+    mentionStart = m ? head.length - m[2].length - 1 : caret;
+    await openMentionPanel(m ? m[2] : '');
+  });
+
+  panel.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const row = e.target.closest && e.target.closest('.mention-row');
+    if (row) insertMention(row.getAttribute('data-user'));
+  });
+
+  ta.addEventListener('input', () => {
+    const caret = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
+    const head = ta.value.slice(0, caret);
+    const m = head.match(/(^|[\s\u00a0])@([^\s@]{0,24})$/);
+    if (!m) { if (!panel.classList.contains('is-hidden')) closeMentionPanel(); return; }
+    mentionStart = head.length - m[2].length - 1;
+    openMentionPanel(m[2]);
+  });
+
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMentionPanel(); });
+  document.addEventListener('click', () => closeMentionPanel());
 }
 
 function bindApp() {
