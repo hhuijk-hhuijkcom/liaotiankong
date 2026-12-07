@@ -842,3 +842,8 @@ button { font-family: inherit; cursor: pointer; }
   background: linear-gradient(180deg, #6d70f6, var(--brand-strong));
 }
 .dm-sheet-btn:disabled { opacity: .7; }
+
+.dm-sheet-hint {
+  margin: -2px 4px 2px; font-size: 12.5px; line-height: 1.5;
+  color: var(--text-soft); text-align: left;
+}

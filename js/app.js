@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207i';
-import { createClient, fileToBase64 } from './api.js?v=20261207i';
-import { Session } from './store.js?v=20261207i';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207i';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207j';
+import { createClient, fileToBase64 } from './api.js?v=20261207j';
+import { Session } from './store.js?v=20261207j';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207j';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207i';
+} from './chat.js?v=20261207j';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207i';
-import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207i';
+} from './media-store.js?v=20261207j';
+import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207j';
 
 const $ = (s) => document.querySelector(s);
 
@@ -2318,44 +2318,154 @@ function jumpToDm(key, peer) {
 }
 
 /** 点别人头像弹出来的操作面板 */
-function openDmSheet(author) {
-  const name = String(author || '').trim();
-  if (!name || (me && name.toLowerCase() === me.username.toLowerCase())) return;
-  closeDmSheet();
-  const key = dmKeyFor(me.username, name);
+/* ===== 一人同时只能处于一个单独聊天室里 =====
+ * 判断依据是 chat/dm/ 下真实存在的房间，不做额外“锁”记录，避免残锁。
+ * 目录删掉（退出）就自动解锁。 */
+const dmMetaCache = new Map();
+const DM_META_TTL = 12000;
 
-  const mask = document.createElement('div');
-  mask.className = 'dm-sheet';
-  mask.id = 'dmSheet';
-  mask.innerHTML = `
+async function dmMetaOf(key) {
+  const hit = dmMetaCache.get(key);
+  if (hit && Date.now() - hit.t < DM_META_TTL) return hit.meta;
+  let meta = null;
+  try { meta = await api.readDmMeta(key); } catch { meta = null; }
+  dmMetaCache.set(key, { t: Date.now(), meta });
+  return meta;
+}
+
+function forgetDmMeta(key) {
+  dmMetaCache.delete(key);
+}
+
+/** 某个人现在是否已经在某个单独聊天室里 */
+async function findUserDm(username) {
+  const target = String(username || '').toLowerCase();
+  let keys = [];
+  try { keys = await api.listDmKeys(); } catch { return null; }
+  for (const k of keys) {
+    const meta = await dmMetaOf(k);
+    if (!meta) continue;
+    const members = (meta.members || []).map((x) => String(x).toLowerCase());
+    if (members.includes(target)) return { key: k, meta };
+  }
+  return null;
+}
+
+/** 面板上“回到已有私聊”的目标（点按钮时直接跳过去） */
+let dmSheetJump = null;
+
+function otherMember(meta, selfName) {
+  const me_ = String(selfName || '').toLowerCase();
+  return ((meta && meta.members) || []).find((n) => String(n).toLowerCase() !== me_) || '';
+}
+
+function dmSheetMarkup(name, state) {
+  const { busy, hint, label, disabled } = state;
+  return `
     <div class="dm-sheet-card" role="dialog" aria-label="与 ${escapeHtml(name)} 互动">
       <div class="dm-sheet-head">
         <span class="dm-sheet-avatar" style="background:${colorFor(name)}">${escapeHtml(initial(name))}</span>
         <span class="dm-sheet-name">@${escapeHtml(name)}</span>
       </div>
-      <button type="button" class="dm-sheet-btn primary" id="dmCreateBtn">与他/她创建单独聊天室</button>
+      ${hint ? `<p class="dm-sheet-hint">${escapeHtml(hint)}</p>` : ''}
+      <button type="button" class="dm-sheet-btn primary" id="dmCreateBtn" ${disabled ? 'disabled' : ''}>${escapeHtml(label)}</button>
       <button type="button" class="dm-sheet-btn" id="dmCancelBtn">取消</button>
     </div>`;
+}
+
+/** 点别人头像弹出来的操作面板 */
+function openDmSheet(author) {
+  const name = String(author || '').trim();
+  if (!name || (me && name.toLowerCase() === me.username.toLowerCase())) return;
+  closeDmSheet();
+  dmSheetJump = null;
+  const key = dmKeyFor(me.username, name);
+
+  const mask = document.createElement('div');
+  mask.className = 'dm-sheet';
+  mask.id = 'dmSheet';
+  mask.innerHTML = dmSheetMarkup(name, { busy: false, hint: '', label: '与他/她创建单独聊天室', disabled: false });
   document.body.appendChild(mask);
+
+  const btn = mask.querySelector('#dmCreateBtn');
   mask.addEventListener('click', (e) => { if (e.target === mask) closeDmSheet(); });
   mask.querySelector('#dmCancelBtn').addEventListener('click', closeDmSheet);
-  mask.querySelector('#dmCreateBtn').addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    btn.textContent = '正在创建…';
+
+  const apply = (state, jump) => {
+    dmSheetJump = jump || null;
+    const card = mask.querySelector('.dm-sheet-card');
+    if (card) card.outerHTML = dmSheetMarkup(name, state);
+    const b = mask.querySelector('#dmCreateBtn');
+    if (b) b.addEventListener('click', onClickCreate);
+  };
+
+  async function onClickCreate(e) {
+    const b = e.currentTarget;
+    if (dmSheetJump) {
+      const target = dmSheetJump;
+      closeDmSheet();
+      jumpToDm(target.key, target.peer);
+      return;
+    }
+    b.disabled = true;
+    b.textContent = '正在创建…';
     try {
+      // 进门前再确认一次，避免并发或缓存过期
+      const myBusy = await findUserDm(me.username);
+      if (myBusy && myBusy.key !== key) {
+        apply(
+          { busy: false, hint: '你已经在另一个单独聊天室里了，同一时间只能有一个', label: '回到我的单独聊天室', disabled: false },
+          { key: myBusy.key, peer: otherMember(myBusy.meta, me.username) }
+        );
+        return;
+      }
+      const busyNow = await findUserDm(name);
+      if (busyNow && busyNow.key !== key) {
+        apply({ busy: true, hint: 'TA 已经在单独聊天室里了，暂时不能发起', label: 'TA 已在单独聊天室中', disabled: true });
+        return;
+      }
       await api.ensureDm(key, [me.username, name], me.username);
+      forgetDmMeta(key);
       const seen = readSeen();
       seen.push(key);
       writeSeen(seen);
       closeDmSheet();
       jumpToDm(key, name);
     } catch (err) {
-      btn.disabled = false;
-      btn.textContent = '与他/她创建单独聊天室';
+      b.disabled = false;
+      b.textContent = '与他/她创建单独聊天室';
       showToast('创建失败：' + ((err && err.message) || '网络异常'), 'error');
     }
-  });
+  }
+
+  btn.addEventListener('click', onClickCreate);
+
+  // 后台查一下：我 / TA 是不是已经在别的单独聊天室里
+  (async () => {
+    if (!api) return;
+    let mine = null;
+    let theirs = null;
+    try { mine = await findUserDm(me.username); } catch { mine = null; }
+    if (mine && mine.key !== key) {
+      apply(
+        { busy: false, hint: '你已经在另一个单独聊天室里了，同一时间只能有一个', label: '回到我的单独聊天室', disabled: false },
+        { key: mine.key, peer: otherMember(mine.meta, me.username) }
+      );
+      return;
+    }
+    if (mine && mine.key === key) {
+      apply({ busy: false, hint: '你们已经有一个单独聊天室了', label: '进入单独聊天室', disabled: false }, { key, peer: name });
+      return;
+    }
+    try { theirs = await findUserDm(name); } catch { theirs = null; }
+    if (!theirs) return;
+    if (theirs.key === key) {
+      apply({ busy: false, hint: '你们已经有一个单独聊天室了', label: '进入单独聊天室', disabled: false }, { key, peer: name });
+      return;
+    }
+    // 对方正和别人单独聊：不允许再发起
+    apply({ busy: true, hint: 'TA 已经在单独聊天室里了，暂时不能发起', label: 'TA 已在单独聊天室中', disabled: true });
+  })();
 }
 
 function closeDmSheet() {
