@@ -1,17 +1,17 @@
-﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207m';
-import { createClient, fileToBase64 } from './api.js?v=20261207m';
-import { Session } from './store.js?v=20261207m';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207m';
+﻿import { CONFIG, findRoom, defaultRoom, roomMaxFileSize, roomPlatform } from './config.js?v=20261207n';
+import { createClient, fileToBase64 } from './api.js?v=20261207n';
+import { Session } from './store.js?v=20261207n';
+import { loadSettings, saveSettings, DEFAULT_SETTINGS } from './settings.js?v=20261207n';
 import {
   formatBytes, safeFileName, dayKey, makeId, kindOf, mergeMessages,
   groupByDay, formatTime, formatDayLabel, escapeHtml,
   categoryOf, VAULT_CATEGORIES
-} from './chat.js?v=20261207m';
+} from './chat.js?v=20261207n';
 import {
   putMedia, getMedia, hasMedia, deleteMedia, clearMedia,
   mediaStats, listKeys, requestPersistence
-} from './media-store.js?v=20261207m';
-import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207m';
+} from './media-store.js?v=20261207n';
+import { dmKeyFor, dmKeyHasUser, safeToken } from './dm.js?v=20261207n';
 
 const $ = (s) => document.querySelector(s);
 
@@ -2325,6 +2325,9 @@ function jumpToDm(key, peer) {
 /* ===== 一人同时只能处于一个单独聊天室里 =====
  * 判断依据是 chat/dm/ 下真实存在的房间，不做额外“锁”记录，避免残锁。
  * 目录删掉（退出）就自动解锁。 */
+/** 面板上“回到已有私聊”的目标（点按钮时直接跳过去） */
+let dmSheetJump = null;
+
 const dmMetaCache = new Map();
 const DM_META_TTL = 12000;
 
